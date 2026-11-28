@@ -1,0 +1,518 @@
+--[[
+    AUTO SKIP LOGIC WAVE - STANDALONE GUI
+    Tương thích PC & Mobile (Delta, Xeno, Fluxus, Codex...)
+]]
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+
+local LP = Players.LocalPlayer
+if not LP then return end
+local PlayerGui = LP:WaitForChild("PlayerGui")
+
+-- Dọn GUI cũ nếu đã chạy trước đó
+local oldGui = PlayerGui:FindFirstChild("AutoSkipLogicWaveGui")
+if oldGui then oldGui:Destroy() end
+
+-- ============================================================
+-- TÌM REMOTE AUTO SKIP TRONG GAME
+-- ============================================================
+local function findAutoSkipRemote()
+    local candidateNames = { "ToggleAutoSkip", "AutoSkip", "SetAutoSkip", "SkipWave", "VoteSkip" }
+    local folders = {
+        ReplicatedStorage:FindFirstChild("RemoteEvents"),
+        ReplicatedStorage:FindFirstChild("RemoteFunctions"),
+    }
+
+    for _, folder in ipairs(folders) do
+        if folder then
+            for _, name in ipairs(candidateNames) do
+                local found = folder:FindFirstChild(name)
+                if found and (found:IsA("RemoteEvent") or found:IsA("RemoteFunction")) then
+                    return found
+                end
+            end
+        end
+    end
+
+    for _, name in ipairs(candidateNames) do
+        local ok, found = pcall(function()
+            return ReplicatedStorage:FindFirstChild(name, true)
+        end)
+        if ok and found and (found:IsA("RemoteEvent") or found:IsA("RemoteFunction")) then
+            return found
+        end
+    end
+    return nil
+end
+
+local autoSkipRemote = findAutoSkipRemote()
+
+local function setGameAutoSkip(state)
+    autoSkipRemote = autoSkipRemote or findAutoSkipRemote()
+    if not autoSkipRemote then
+        return false, "Không tìm thấy Remote Auto Skip"
+    end
+
+    local ok, res = pcall(function()
+        if autoSkipRemote:IsA("RemoteEvent") then
+            autoSkipRemote:FireServer(state)
+            return true
+        elseif autoSkipRemote:IsA("RemoteFunction") then
+            return autoSkipRemote:InvokeServer(state)
+        end
+    end)
+
+    if not ok then
+        return false, tostring(res)
+    end
+    return true
+end
+
+-- ============================================================
+-- KHỞI TẠO GIAO DIỆN (GUI)
+-- ============================================================
+local destroyed = false
+local connections = {}
+
+local C = {
+    BG = Color3.fromRGB(24, 26, 32),
+    HEADER = Color3.fromRGB(30, 33, 41),
+    CARD = Color3.fromRGB(32, 35, 44),
+    INPUT = Color3.fromRGB(20, 22, 28),
+    ACCENT = Color3.fromRGB(85, 175, 255),
+    TEXT = Color3.fromRGB(240, 242, 248),
+    DIM = Color3.fromRGB(170, 176, 190),
+    GREEN = Color3.fromRGB(50, 200, 110),
+    RED = Color3.fromRGB(235, 70, 70),
+    TRACK = Color3.fromRGB(65, 68, 78),
+}
+
+local screen = Instance.new("ScreenGui")
+screen.Name = "AutoSkipLogicWaveGui"
+screen.ResetOnSpawn = false
+screen.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screen.IgnoreGuiInset = true
+screen.Parent = PlayerGui
+
+local function addCorner(parent, radius)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, radius or 8)
+    c.Parent = parent
+    return c
+end
+
+local function addStroke(parent, color, thickness)
+    local s = Instance.new("UIStroke")
+    s.Color = color or Color3.fromRGB(52, 68, 95)
+    s.Thickness = thickness or 1
+    s.Parent = parent
+    return s
+end
+
+-- Khung Menu chính
+local window = Instance.new("Frame")
+window.Name = "MainWindow"
+window.Size = UDim2.fromOffset(310, 235)
+window.AnchorPoint = Vector2.new(0.5, 0.5)
+window.Position = UDim2.fromScale(0.5, 0.5)
+window.BackgroundColor3 = C.BG
+window.BorderSizePixel = 0
+window.Parent = screen
+addCorner(window, 10)
+addStroke(window, Color3.fromRGB(60, 85, 125), 1.2)
+
+-- Header
+local header = Instance.new("Frame")
+header.Name = "Header"
+header.Size = UDim2.new(1, 0, 0, 38)
+header.BackgroundColor3 = C.HEADER
+header.BorderSizePixel = 0
+header.Active = true
+header.Parent = window
+addCorner(header, 10)
+
+local headerCover = Instance.new("Frame")
+headerCover.Size = UDim2.new(1, 0, 0, 10)
+headerCover.Position = UDim2.new(0, 0, 1, -10)
+headerCover.BackgroundColor3 = C.HEADER
+headerCover.BorderSizePixel = 0
+headerCover.Parent = header
+
+local titleLabel = Instance.new("TextLabel")
+titleLabel.Size = UDim2.new(1, -85, 1, 0)
+titleLabel.Position = UDim2.new(0, 12, 0, 0)
+titleLabel.BackgroundTransparency = 1
+titleLabel.Text = "AUTO SKIP CONTROLLER"
+titleLabel.Font = Enum.Font.GothamBold
+titleLabel.TextSize = 13
+titleLabel.TextColor3 = C.ACCENT
+titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+titleLabel.Parent = header
+
+-- Nút thu nhỏ (−)
+local minBtn = Instance.new("TextButton")
+minBtn.Name = "MinimizeBtn"
+minBtn.Size = UDim2.fromOffset(28, 28)
+minBtn.Position = UDim2.new(1, -64, 0.5, -14)
+minBtn.BackgroundColor3 = Color3.fromRGB(42, 46, 56)
+minBtn.BorderSizePixel = 0
+minBtn.Text = "−"
+minBtn.Font = Enum.Font.GothamBold
+minBtn.TextSize = 18
+minBtn.TextColor3 = C.TEXT
+minBtn.AutoButtonColor = false
+minBtn.Parent = header
+addCorner(minBtn, 6)
+
+-- Nút tắt hẳn (×)
+local closeBtn = Instance.new("TextButton")
+closeBtn.Name = "CloseBtn"
+closeBtn.Size = UDim2.fromOffset(28, 28)
+closeBtn.Position = UDim2.new(1, -32, 0.5, -14)
+closeBtn.BackgroundColor3 = Color3.fromRGB(75, 36, 40)
+closeBtn.BorderSizePixel = 0
+closeBtn.Text = "×"
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.TextSize = 17
+closeBtn.TextColor3 = C.RED
+closeBtn.AutoButtonColor = false
+closeBtn.Parent = header
+addCorner(closeBtn, 6)
+
+-- Logo hình tròn chữ A khi thu nhỏ
+local miniLogo = Instance.new("TextButton")
+miniLogo.Name = "MiniLogoA"
+miniLogo.Size = UDim2.fromOffset(50, 50)
+miniLogo.Position = UDim2.new(0, 24, 0.5, -25)
+miniLogo.BackgroundColor3 = Color3.fromRGB(22, 34, 56)
+miniLogo.BorderSizePixel = 0
+miniLogo.Text = "A"
+miniLogo.Font = Enum.Font.GothamBlack
+miniLogo.TextSize = 22
+miniLogo.TextColor3 = C.ACCENT
+miniLogo.AutoButtonColor = false
+miniLogo.Visible = false
+miniLogo.Active = true
+miniLogo.Parent = screen
+addCorner(miniLogo, 25) -- Bo tròn hoàn toàn (50 / 2 = 25)
+addStroke(miniLogo, C.ACCENT, 1.5)
+
+-- ============================================================
+-- KÉO THẢ CHO HEADER VÀ LOGO CHỮ A
+-- ============================================================
+local function makeDraggable(handle, target)
+    local dragging = false
+    local dragInput, startPos, startInputPos
+
+    table.insert(connections, handle.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragInput = input
+            startInputPos = input.Position
+            startPos = target.Position
+        end
+    end))
+
+    table.insert(connections, UserInputService.InputChanged:Connect(function(input)
+        if not dragging then return end
+        if input.UserInputType == Enum.UserInputType.MouseMovement or input == dragInput then
+            local delta = input.Position - startInputPos
+            target.Position = UDim2.new(
+                startPos.X.Scale, startPos.X.Offset + delta.X,
+                startPos.Y.Scale, startPos.Y.Offset + delta.Y
+            )
+        end
+    end))
+
+    table.insert(connections, UserInputService.InputEnded:Connect(function(input)
+        if input == dragInput or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = false
+            dragInput = nil
+        end
+    end))
+end
+
+makeDraggable(header, window)
+makeDraggable(miniLogo, miniLogo)
+
+-- ============================================================
+-- NỘI DUNG CHỨC NĂNG TRONG MENU
+-- ============================================================
+local body = Instance.new("Frame")
+body.Size = UDim2.new(1, -20, 1, -48)
+body.Position = UDim2.new(0, 10, 0, 44)
+body.BackgroundColor3 = C.CARD
+body.BorderSizePixel = 0
+body.Parent = window
+addCorner(body, 8)
+addStroke(body, Color3.fromRGB(45, 55, 75), 1)
+
+-- Hàng 1: auto skip logic wave + Nút bật/tắt
+local row1 = Instance.new("Frame")
+row1.Size = UDim2.new(1, -20, 0, 34)
+row1.Position = UDim2.new(0, 10, 0, 10)
+row1.BackgroundTransparency = 1
+row1.Parent = body
+
+local funcLabel = Instance.new("TextLabel")
+funcLabel.Size = UDim2.new(1, -60, 1, 0)
+funcLabel.BackgroundTransparency = 1
+funcLabel.Text = "auto skip logic wave"
+funcLabel.Font = Enum.Font.GothamBold
+funcLabel.TextSize = 13
+funcLabel.TextColor3 = C.TEXT
+funcLabel.TextXAlignment = Enum.TextXAlignment.Left
+funcLabel.Parent = row1
+
+local switchTrack = Instance.new("TextButton")
+switchTrack.Size = UDim2.fromOffset(48, 24)
+switchTrack.Position = UDim2.new(1, -48, 0.5, -12)
+switchTrack.BackgroundColor3 = C.TRACK
+switchTrack.BorderSizePixel = 0
+switchTrack.Text = ""
+switchTrack.AutoButtonColor = false
+switchTrack.Parent = row1
+addCorner(switchTrack, 12)
+
+local switchKnob = Instance.new("Frame")
+switchKnob.Size = UDim2.fromOffset(18, 18)
+switchKnob.Position = UDim2.new(0, 3, 0.5, -9)
+switchKnob.BackgroundColor3 = Color3.fromRGB(245, 247, 252)
+switchKnob.BorderSizePixel = 0
+switchKnob.Parent = switchTrack
+addCorner(switchKnob, 9)
+
+-- Hàng 2: thời gian thực hiện + ô nhập giây
+local row2 = Instance.new("Frame")
+row2.Size = UDim2.new(1, -20, 0, 34)
+row2.Position = UDim2.new(0, 10, 0, 52)
+row2.BackgroundTransparency = 1
+row2.Parent = body
+
+local timeLabel = Instance.new("TextLabel")
+timeLabel.Size = UDim2.new(1, -95, 1, 0)
+timeLabel.BackgroundTransparency = 1
+timeLabel.Text = "thời gian thực hiện (giây)"
+timeLabel.Font = Enum.Font.GothamMedium
+timeLabel.TextSize = 12
+timeLabel.TextColor3 = C.DIM
+timeLabel.TextXAlignment = Enum.TextXAlignment.Left
+timeLabel.Parent = row2
+
+local timeInput = Instance.new("TextBox")
+timeInput.Size = UDim2.fromOffset(82, 28)
+timeInput.Position = UDim2.new(1, -82, 0.5, -14)
+timeInput.BackgroundColor3 = C.INPUT
+timeInput.BorderSizePixel = 0
+timeInput.Text = "60"
+timeInput.PlaceholderText = "60"
+timeInput.Font = Enum.Font.GothamSemibold
+timeInput.TextSize = 12
+timeInput.TextColor3 = C.ACCENT
+timeInput.ClearTextOnFocus = false
+timeInput.Parent = row2
+addCorner(timeInput, 6)
+addStroke(timeInput, Color3.fromRGB(55, 70, 95), 1)
+
+-- Hàng 3: số lần + ô nhập số lần thực hiện
+local row3 = Instance.new("Frame")
+row3.Size = UDim2.new(1, -20, 0, 34)
+row3.Position = UDim2.new(0, 10, 0, 94)
+row3.BackgroundTransparency = 1
+row3.Parent = body
+
+local countLabel = Instance.new("TextLabel")
+countLabel.Size = UDim2.new(1, -95, 1, 0)
+countLabel.BackgroundTransparency = 1
+countLabel.Text = "số lần"
+countLabel.Font = Enum.Font.GothamMedium
+countLabel.TextSize = 12
+countLabel.TextColor3 = C.DIM
+countLabel.TextXAlignment = Enum.TextXAlignment.Left
+countLabel.Parent = row3
+
+local countInput = Instance.new("TextBox")
+countInput.Size = UDim2.fromOffset(82, 28)
+countInput.Position = UDim2.new(1, -82, 0.5, -14)
+countInput.BackgroundColor3 = C.INPUT
+countInput.BorderSizePixel = 0
+countInput.Text = "50"
+countInput.PlaceholderText = "50"
+countInput.Font = Enum.Font.GothamSemibold
+countInput.TextSize = 12
+countInput.TextColor3 = C.ACCENT
+countInput.ClearTextOnFocus = false
+countInput.Parent = row3
+addCorner(countInput, 6)
+addStroke(countInput, Color3.fromRGB(55, 70, 95), 1)
+
+-- Thanh hiển thị trạng thái đếm ngược & tiến độ
+local statusLabel = Instance.new("TextLabel")
+statusLabel.Size = UDim2.new(1, -20, 0, 34)
+statusLabel.Position = UDim2.new(0, 10, 1, -40)
+statusLabel.BackgroundColor3 = C.INPUT
+statusLabel.BorderSizePixel = 0
+statusLabel.Text = "Trạng thái: Đang tắt"
+statusLabel.Font = Enum.Font.GothamMedium
+statusLabel.TextSize = 11
+statusLabel.TextColor3 = C.DIM
+statusLabel.TextWrapped = true
+statusLabel.Parent = body
+addCorner(statusLabel, 6)
+
+-- ============================================================
+-- LOGIC VÒNG LẶP AUTO SKIP LOGIC WAVE
+-- ============================================================
+local isEnabled = false
+local runGeneration = 0
+local inGameSkipActive = false
+
+local function updateSwitchVisual(state)
+    TweenService:Create(switchTrack, TweenInfo.new(0.18), {
+        BackgroundColor3 = state and C.GREEN or C.TRACK
+    }):Play()
+    TweenService:Create(switchKnob, TweenInfo.new(0.18), {
+        Position = state and UDim2.new(1, -21, 0.5, -9) or UDim2.new(0, 3, 0.5, -9)
+    }):Play()
+end
+
+local function stopAutoSkipLoop(statusText, statusColor, ensureTurnOffInGame)
+    isEnabled = false
+    runGeneration += 1
+    updateSwitchVisual(false)
+
+    -- Khóa lại ô nhập khi tắt
+    timeInput.TextEditable = true
+    countInput.TextEditable = true
+
+    if ensureTurnOffInGame or inGameSkipActive then
+        inGameSkipActive = false
+        task.spawn(function()
+            setGameAutoSkip(false)
+        end)
+    end
+
+    if statusText then
+        statusLabel.Text = statusText
+        statusLabel.TextColor3 = statusColor or C.DIM
+    end
+end
+
+local function startAutoSkipLoop()
+    local intervalSec = tonumber(timeInput.Text)
+    local maxCycles = tonumber(countInput.Text)
+
+    if not intervalSec or intervalSec <= 0 then
+        statusLabel.Text = "Lỗi: Thời gian phải lớn hơn 0 giây!"
+        statusLabel.TextColor3 = C.RED
+        updateSwitchVisual(false)
+        return
+    end
+
+    if not maxCycles or maxCycles < 1 then
+        statusLabel.Text = "Lỗi: Số lần phải từ 1 trở lên!"
+        statusLabel.TextColor3 = C.RED
+        updateSwitchVisual(false)
+        return
+    end
+
+    maxCycles = math.floor(maxCycles)
+    timeInput.Text = tostring(intervalSec)
+    countInput.Text = tostring(maxCycles)
+
+    isEnabled = true
+    runGeneration += 1
+    local currentGen = runGeneration
+    updateSwitchVisual(true)
+
+    -- Khóa chỉnh sửa thông số trong lúc đang chạy
+    timeInput.TextEditable = false
+    countInput.TextEditable = false
+
+    task.spawn(function()
+        for cycle = 1, maxCycles do
+            if destroyed or not isEnabled or runGeneration ~= currentGen then return end
+
+            -- Giai đoạn 1: Đếm ngược thời gian chờ (ví dụ 60 giây)
+            local waitEnd = os.clock() + intervalSec
+            while os.clock() < waitEnd do
+                if destroyed or not isEnabled or runGeneration ~= currentGen then return end
+                local remain = math.max(0, waitEnd - os.clock())
+                statusLabel.Text = string.format("Lần %d/%d: Bật sau %.1fs...", cycle, maxCycles, remain)
+                statusLabel.TextColor3 = C.ACCENT
+                task.wait(0.1)
+            end
+
+            if destroyed or not isEnabled or runGeneration ~= currentGen then return end
+
+            -- Giai đoạn 2: Bật Auto Skip trong game và giữ trong 3 giây
+            local okOn, errOn = setGameAutoSkip(true)
+            inGameSkipActive = true
+
+            local activeEnd = os.clock() + 3
+            while os.clock() < activeEnd do
+                if destroyed or not isEnabled or runGeneration ~= currentGen then return end
+                local remainActive = math.max(0, activeEnd - os.clock())
+                if okOn then
+                    statusLabel.Text = string.format("Lần %d/%d: ĐANG BẬT Auto Skip (tắt sau %.1fs)", cycle, maxCycles, remainActive)
+                    statusLabel.TextColor3 = C.GREEN
+                else
+                    statusLabel.Text = string.format("Lần %d/%d: Lỗi Remote (%s)", cycle, maxCycles, tostring(errOn))
+                    statusLabel.TextColor3 = C.RED
+                end
+                task.wait(0.1)
+            end
+
+            if destroyed or not isEnabled or runGeneration ~= currentGen then return end
+
+            -- Giai đoạn 3: Tắt Auto Skip trong game
+            setGameAutoSkip(false)
+            inGameSkipActive = false
+        end
+
+        -- Hoàn thành toàn bộ số lần đã nhập -> tự động tắt chức năng
+        if not destroyed and isEnabled and runGeneration == currentGen then
+            stopAutoSkipLoop(string.format("Hoàn thành %d/%d lần · Đã tự tắt!", maxCycles, maxCycles), C.GREEN, true)
+        end
+    end)
+end
+
+-- Sự kiện bấm nút Bật/Tắt
+switchTrack.Activated:Connect(function()
+    if isEnabled then
+        stopAutoSkipLoop("Trạng thái: Đã tắt thủ công", C.DIM, true)
+    else
+        startAutoSkipLoop()
+    end
+end)
+
+-- Sự kiện bấm nút − (Ẩn menu thành logo hình tròn chữ A)
+minBtn.Activated:Connect(function()
+    window.Visible = false
+    miniLogo.Visible = true
+end)
+
+-- Sự kiện bấm logo tròn chữ A (Mở lại menu)
+miniLogo.Activated:Connect(function()
+    miniLogo.Visible = false
+    window.Visible = true
+end)
+
+-- Sự kiện bấm nút × (Thoát hẳn menu và tắt toàn bộ chức năng)
+closeBtn.Activated:Connect(function()
+    if destroyed then return end
+    destroyed = true
+    stopAutoSkipLoop(nil, nil, true)
+
+    for _, conn in ipairs(connections) do
+        pcall(function() conn:Disconnect() end)
+    end
+    table.clear(connections)
+
+    if screen and screen.Parent then
+        screen:Destroy()
+    end
+end)
