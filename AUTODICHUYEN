@@ -1228,6 +1228,31 @@ do
             and record.CurrentHP > 0 and record.MaxHP ~= CONFIG.DESTINATION_MAX_HP
     end
 
+    function EnemyDetector:GetAliveCountWithin(origin, radius)
+        local count, seen = 0, {}
+        radius = math.max(tonumber(radius) or 10000, 0)
+        local radiusSquared = radius * radius
+        for billboard, record in pairs(records) do
+            if billboard and billboard.Parent and record.Part and record.Part.Parent
+                and record.CurrentHP > 0 and record.MaxHP ~= CONFIG.DESTINATION_MAX_HP then
+                local identity = record.Part
+                local node = record.Part.Parent
+                while node and node ~= workspace do
+                    if node:IsA("Model") then identity = node break end
+                    node = node.Parent
+                end
+                if not seen[identity] then
+                    local delta = record.Part.Position - origin
+                    if delta:Dot(delta) <= radiusSquared then
+                        seen[identity] = true
+                        count += 1
+                    end
+                end
+            end
+        end
+        return count
+    end
+
     function EnemyDetector:GetTrackedModels()
         local models, seen = {}, {}
         for _, record in pairs(records) do
@@ -7831,7 +7856,7 @@ do
         -- ============================================================
         local evadeSkipPanel = newInstance("Frame", {
             Position = evadeStackLayout and UDim2.new(0, 9, 0, 809) or UDim2.new(0, 9, 0, 458),
-            Size = UDim2.new(1, -18, 0, 300),
+            Size = UDim2.new(1, -18, 0, 390),
             BackgroundColor3 = C.PANEL, BorderSizePixel = 0,
         }, evadeTab)
         addCorner(evadeSkipPanel, 10)
@@ -7847,8 +7872,13 @@ do
             local skipWaveBox = makeTextBox(evadeSkipPanel, "vd: 50", UDim2.new(0, 10, 0, 88), UDim2.new(1, -20, 0, 27))
             local skipCycleBox = makeTextBox(evadeSkipPanel, "vd: 3", UDim2.new(0, 10, 0, 174), UDim2.new(1, -20, 0, 27))
             makeLabel(evadeSkipPanel, "WAVE THEO ĐỢT (1 - 5)", UDim2.new(0, 10, 0, 156), UDim2.new(1, -20, 0, 17), { TextSize = 8, Color = C.DIM })
+            makeLabel(evadeSkipPanel, "SỐ QUÁI TỐI ĐA ĐỂ GIỮ AUTO SKIP", UDim2.new(0, 10, 0, 244), UDim2.new(1, -20, 0, 17), { TextSize = 8, Color = C.DIM })
+            local skipEnemyCountBox = makeTextBox(evadeSkipPanel, "vd: 10", UDim2.new(0, 10, 0, 263), UDim2.new(1, -20, 0, 27))
+            skipEnemyCountBox.Text = "10"
+            local skipEnemyStatus = makeLabel(evadeSkipPanel, "SkipAuto Enemy: đang tắt.",
+                UDim2.new(0, 10, 0, 326), UDim2.new(1, -20, 0, 25), { TextSize = 8, Color = C.DIM, Wrapped = true })
             local skipStatus = makeLabel(evadeSkipPanel, "Setup Skip: chưa bật.",
-                UDim2.new(0, 10, 0, 244), UDim2.new(1, -20, 0, 50), { TextSize = 9, Color = C.DIM, Wrapped = true, YAlign = Enum.TextYAlignment.Top })
+                UDim2.new(0, 10, 0, 352), UDim2.new(1, -20, 0, 32), { TextSize = 8, Color = C.DIM, Wrapped = true, YAlign = Enum.TextYAlignment.Top })
             local function say(text, color)
                 skipStatus.Text = text
                 skipStatus.TextColor3 = color or C.DIM
@@ -7890,6 +7920,40 @@ do
                 autoSkipSetter(value, true) -- cập nhật nút Main, không kích hoạt lại callback
                 return true
             end
+            local function readEnemyLimit()
+                local value = tonumber(skipEnemyCountBox.Text)
+                value = value and math.floor(value)
+                if value and value >= 0 then return value end
+                return nil
+            end
+            skipEnemyCountBox.FocusLost:Connect(function()
+                local value = readEnemyLimit()
+                skipEnemyCountBox.Text = value and tostring(value) or ""
+            end)
+
+            local skipEnemyEnabled = false
+            local skipEnemyLastCount = nil
+            local skipEnemyLastActionAt = 0
+            local skipEnemySetter
+            local function setSkipEnemyStatus(message, color)
+                skipEnemyStatus.Text = message
+                skipEnemyStatus.TextColor3 = color or C.DIM
+            end
+            skipEnemySetter = makeToggle(evadeSkipPanel, "SKIPAUTO ENEMY · QUÉT 10.000 STUDS",
+                UDim2.new(0, 10, 0, 296), function(enabled)
+                    enabled = enabled == true
+                    if enabled and not readEnemyLimit() then
+                        setSkipEnemyStatus("Hãy nhập ngưỡng quái hợp lệ (0 trở lên).", C.YELLOW)
+                        return false, "Ngưỡng quái không hợp lệ."
+                    end
+                    skipEnemyEnabled = enabled
+                    skipEnemyLastCount = nil
+                    skipEnemyLastActionAt = 0
+                    setSkipEnemyStatus(enabled and "Đang theo dõi số quái trong bán kính 10.000 studs..." or "SkipAuto Enemy đã tắt.",
+                        enabled and C.GREEN or C.DIM)
+                    return true
+                end)
+
             local function resetMatchState(restoreSkip)
                 if restoreSkip and skipCtl.forcedOff and not skipCtl.locked then
                     if setSkip(true) then say("Trận mới: đã bật lại Auto Skip.", C.GREEN) end
@@ -7938,6 +8002,31 @@ do
             end)
 
             local function skipTick()
+                if skipEnemyEnabled then
+                    local limit = readEnemyLimit()
+                    local root = getHRP()
+                    if not limit then
+                        setSkipEnemyStatus("Ngưỡng không hợp lệ; tạm dừng điều khiển Auto Skip.", C.YELLOW)
+                    elseif root then
+                        local enemyCount = EnemyDetector:GetAliveCountWithin(root.Position, 10000)
+                        skipEnemyLastCount = enemyCount
+                        local shouldSkipBeOn = enemyCount <= limit
+                        -- Existing Wave controls keep priority when they intentionally lock Auto Skip off.
+                        local waveOwnsSkip = skipCtl.locked or (getCycle() and skipCtl.forcedOff)
+                        if not waveOwnsSkip and skipIsOn() ~= shouldSkipBeOn
+                            and os.clock() - skipEnemyLastActionAt >= 1 then
+                            skipEnemyLastActionAt = os.clock()
+                            setSkip(shouldSkipBeOn)
+                        end
+                        local stateText = waveOwnsSkip and "Auto Skip do WAVE điều khiển"
+                            or (shouldSkipBeOn and "Auto Skip BẬT" or "Auto Skip TẮT")
+                        setSkipEnemyStatus("Quái: " .. tostring(enemyCount) .. " / ngưỡng " .. tostring(limit)
+                            .. " · " .. stateText, shouldSkipBeOn and C.GREEN or C.YELLOW)
+                    else
+                        setSkipEnemyStatus("Đang chờ nhân vật để xác định tâm vùng quét.", C.YELLOW)
+                    end
+                end
+
                 local snapshot = MatchScanner:GetSnapshot()
                 local matchNo = snapshot.MatchNumber
                 if skipCtl.lastMatch ~= nil and skipCtl.lastMatch ~= matchNo then
@@ -8001,10 +8090,10 @@ do
         local function layoutEvadeSkipPanel(stack)
             if stack then
                 evadeSkipPanel.Position = UDim2.new(0, 9, 0, 809)
-                evadeTab.CanvasSize = UDim2.new(0, 0, 0, 1130)
+                evadeTab.CanvasSize = UDim2.new(0, 0, 0, 1220)
             else
                 evadeSkipPanel.Position = UDim2.new(0, 9, 0, 458)
-                evadeTab.CanvasSize = UDim2.new(0, 0, 0, 780)
+                evadeTab.CanvasSize = UDim2.new(0, 0, 0, 870)
             end
         end
         layoutEvadeSkipPanel(evadeStackLayout)
@@ -8685,7 +8774,7 @@ do
             BorderSizePixel = 0,
             ScrollBarThickness = 4,
             ScrollBarImageColor3 = C.ACCENT,
-            CanvasSize = UDim2.new(0, 0, 0, 500),
+            CanvasSize = UDim2.new(0, 0, 0, 610),
             Active = true,
             ScrollingEnabled = true,
             ScrollingDirection = Enum.ScrollingDirection.Y,
@@ -8702,6 +8791,7 @@ do
             { "BALANCED", "BALANCED", "Tắt bóng đổ; giữ phần lớn chi tiết." },
             { "LOW", "LOW", "Giảm texture, vật liệu, bóng và hiệu ứng." },
             { "ULTRA_LOW", "ULTRA LOW", "Giảm tối đa; có thể ẩn cả mô hình quái." },
+            { "EXTREME_LOW", "EXTREME LOW", "Tối giản hình ảnh tối đa; vẫn giữ va chạm và logic game." },
         }
         local activePerformanceMode = "NORMAL"
         local function refreshPerformanceModeButtons(mode)
@@ -8726,7 +8816,7 @@ do
         end
         refreshPerformanceModeButtons("NORMAL")
         makeLabel(performanceScroll, "Custom options (changing any option switches the preset to CUSTOM):",
-            UDim2.new(0, 10, 0, 103), UDim2.new(1, -20, 0, 25),
+            UDim2.new(0, 10, 0, 137), UDim2.new(1, -20, 0, 25),
             { TextSize = 8, Color = C.DIM, Wrapped = true })
         local performanceRows = {
             { "HideEnemyModels", "CHỈ HIỆN THANH HP QUÁI", "Ẩn mô hình 3D ở máy bạn; giữ HP, vị trí và va chạm." },
@@ -8737,7 +8827,7 @@ do
             { "DisableFog", "TẮT SƯƠNG MÙ", "Giảm Fog và Atmosphere để nhìn bản đồ rõ hơn." },
         }
         for index, row in ipairs(performanceRows) do
-            local y = 133 + (index - 1) * 47
+            local y = 167 + (index - 1) * 47
             local optionName = row[1]
             local setToggle = makeToggle(performanceScroll, row[2], UDim2.new(0, 10, 0, y), function(enabled)
                 callbacks.onPerformanceChanged(optionName, enabled)
@@ -8747,7 +8837,7 @@ do
                 UDim2.new(1, -30, 0, 17), { TextSize = 8, Color = C.DIM })
         end
         -- Anti-AFK tach rieng khoi cac tuy chon do hoa.
-        local antiAfkY = 133 + #performanceRows * 47
+        local antiAfkY = 167 + #performanceRows * 47 + 8
         antiAfkSetter = makeToggle(performanceScroll, "ANTI-AFK (CHỐNG TỰ NGẮT KHI IDLE)",
             UDim2.new(0, 10, 0, antiAfkY), function(enabled)
                 local ok, message = callbacks.onAntiAFKChanged(enabled)
@@ -15822,6 +15912,7 @@ local PERFORMANCE_PRESETS = {
     BALANCED = { HideEnemyModels = false, SimplifyMap = false, HideTextures = false, DisableShadows = true, DisableEffects = false, DisableFog = false },
     LOW = { HideEnemyModels = false, SimplifyMap = true, HideTextures = true, DisableShadows = true, DisableEffects = true, DisableFog = true },
     ULTRA_LOW = { HideEnemyModels = true, SimplifyMap = true, HideTextures = true, DisableShadows = true, DisableEffects = true, DisableFog = true },
+    EXTREME_LOW = { HideEnemyModels = true, SimplifyMap = true, HideTextures = true, DisableShadows = true, DisableEffects = true, DisableFog = true },
 }
 
 callbacks.onPerformancePreset = function(mode)
@@ -15840,7 +15931,7 @@ callbacks.onPerformancePreset = function(mode)
     end
     SaveManager:UpdateActiveSettings(settings)
     if api then
-        local labels = { NORMAL = "NORMAL", BALANCED = "BALANCED", LOW = "LOW", ULTRA_LOW = "ULTRA LOW" }
+        local labels = { NORMAL = "NORMAL", BALANCED = "BALANCED", LOW = "LOW", ULTRA_LOW = "ULTRA LOW", EXTREME_LOW = "EXTREME LOW" }
         api.setStatus("Đã áp dụng chế độ " .. labels[mode] .. " (thủ công).", Color3.fromRGB(47, 163, 100))
     end
     return true
