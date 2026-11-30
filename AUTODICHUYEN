@@ -5248,15 +5248,34 @@ local function updateWaypointMovement(humanoid, root, enemies)
         local targetDistance = PlayerController:GetFly() and
             (Vector3.new(root.Position.X - movementTarget.X, 0, root.Position.Z - movementTarget.Z)).Magnitude
             or (root.Position - movementTarget).Magnitude
-        if targetDistance <= 3 then
+        -- AUTO AROUND: chuyển thẳng sang điểm kế tiếp khi còn ở sát điểm hiện tại.
+        -- Không phát MoveTo(root.Position), vì lệnh dừng này tạo ra nhịp khựng giữa các chặng.
+        -- Ngưỡng lớn hơn một chút giúp lệnh MoveTo kế tiếp được phát trước khi nhân vật đứng khựng.
+        local arrivalThreshold = WaypointRuntime.AutoAround and 4.5 or 3
+        if targetDistance <= arrivalThreshold then
             WaypointRuntime.CurrentIndex = targetIndex
-            WaypointRuntime.TargetIndex = nil
             WaypointRuntime.PausedTargetIndex = nil
-            WaypointRuntime.Moving = false
-            AppState.WaypointMoveExpected = false
-            AppState.WaypointGoalPosition = nil
-            pcall(function() humanoid:MoveTo(root.Position) end)
-            setEvadeStatus("Đã đến Point " .. tostring(targetIndex) .. " · đang kiểm tra địch", Color3.fromRGB(100, 255, 140))
+
+            if WaypointRuntime.AutoAround then
+                local nextIndex = (targetIndex % #WaypointRuntime.Points) + 1
+                local nextPoint = WaypointRuntime.Points[nextIndex]
+                local nextMovePoint = PlayerController:GetWaypointMovePosition(nextPoint)
+                WaypointRuntime.TargetIndex = nextIndex
+                WaypointRuntime.Moving = true
+                AppState.WaypointMoveExpected = true
+                AppState.WaypointGoalPosition = nextMovePoint
+                humanoid:MoveTo(nextMovePoint)
+                setEvadeStatus("Auto Around: chạy liền mạch · Point " .. tostring(targetIndex)
+                    .. " → Point " .. tostring(nextIndex), Color3.fromRGB(255, 190, 90))
+            else
+                WaypointRuntime.TargetIndex = nil
+                WaypointRuntime.Moving = false
+                AppState.WaypointMoveExpected = false
+                AppState.WaypointGoalPosition = nil
+                pcall(function() humanoid:MoveTo(root.Position) end)
+                setEvadeStatus("Đã đến Point " .. tostring(targetIndex) .. " · đang kiểm tra địch",
+                    Color3.fromRGB(100, 255, 140))
+            end
         else
             AppState.WaypointMoveExpected = true
             local previousGoal = AppState.WaypointGoalPosition
@@ -5361,8 +5380,9 @@ addConn(RunService.Heartbeat:Connect(function()
                     WaypointRuntime.TargetIndex = resumeIndex
                     WaypointRuntime.Moving = true
                     AppState.WaypointMoveExpected = true
-                    AppState.WaypointGoalPosition = resumeTarget
-                    humanoid:MoveTo(resumeTarget)
+                    local resumeMoveTarget = PlayerController:GetWaypointMovePosition(resumeTarget)
+                    AppState.WaypointGoalPosition = resumeMoveTarget
+                    humanoid:MoveTo(resumeMoveTarget)
                     setEvadeStatus("Waypoint · Đã thả điều khiển · tiếp tục Point " .. tostring(resumeIndex),
                         Color3.fromRGB(100, 255, 140))
                 else
