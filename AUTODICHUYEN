@@ -1869,6 +1869,10 @@ function TargetSelector:Clear() self._current = nil end
 local PlayerController = {
     _speed = 1,
     _noclip = false,
+    _fly = false,
+    _flyAltitude = nil,
+    _flyPosition = nil,
+    _flyConnection = nil,
     _noclipConnection = nil,
     _noclipPartConnection = nil,
     _originalCollision = {},
@@ -1921,6 +1925,7 @@ do
 
     function PlayerController:RestoreOriginal()
         -- Disable Noclip first so saved CanCollide values are restored before exit.
+        self:SetFly(false)
         self:SetNoclip(false)
         self._speed = 1
         local humanoid = getHumanoid()
@@ -2023,6 +2028,70 @@ do
         end
     end
 
+    function PlayerController:SetFly(enabled)
+        enabled = enabled == true
+        if self._fly == enabled then return true end
+        self._fly = enabled
+        if self._flyConnection then
+            self._flyConnection:Disconnect()
+            self._flyConnection = nil
+        end
+        local root = getHRP()
+        local humanoid = getHumanoid()
+        if not enabled then
+            if self._flyPosition then
+                pcall(function() self._flyPosition:Destroy() end)
+                self._flyPosition = nil
+            end
+            self._flyAltitude = nil
+            return true
+        end
+        if not root or not humanoid then
+            self._fly = false
+            return false, "Không tìm thấy nhân vật để bật Fly."
+        end
+        -- Chỉ nâng thêm 2 studs khi đang đứng trên mặt đất; nếu đang ở trên không,
+        -- giữ nguyên độ cao hiện tại để không tự ý kéo nhân vật lên/xuống.
+        local grounded = humanoid.FloorMaterial ~= Enum.Material.Air
+        self._flyAltitude = root.Position.Y + (grounded and 2 or 0)
+        local hold = Instance.new("BodyPosition")
+        hold.Name = "TreostFlyAltitudeLock"
+        hold.Position = Vector3.new(root.Position.X, self._flyAltitude, root.Position.Z)
+        hold.MaxForce = Vector3.new(0, 100000000, 0)
+        hold.P = 25000
+        hold.D = 1800
+        hold.Parent = root
+        self._flyPosition = hold
+        self._flyConnection = RunService.Heartbeat:Connect(function()
+            if not self._fly then return end
+            local currentRoot = getHRP()
+            if not currentRoot or not currentRoot.Parent then return end
+            if not hold.Parent then
+                self._fly = false
+                self._flyAltitude = nil
+                if self._flyConnection then self._flyConnection:Disconnect(); self._flyConnection = nil end
+                return
+            end
+            hold.Position = Vector3.new(currentRoot.Position.X, self._flyAltitude, currentRoot.Position.Z)
+        end)
+        return true
+    end
+
+    function PlayerController:GetFly()
+        return self._fly
+    end
+
+    function PlayerController:GetFlyAltitude()
+        return self._fly and self._flyAltitude or nil
+    end
+
+    function PlayerController:GetWaypointMovePosition(point)
+        if typeof(point) ~= "Vector3" then return point end
+        local altitude = self:GetFlyAltitude()
+        if altitude then return Vector3.new(point.X, altitude, point.Z) end
+        return point
+    end
+
     function PlayerController:GetNoclip()
         return self._noclip
     end
@@ -2041,6 +2110,18 @@ do
             local original = tonumber(humanoid.WalkSpeed) or CONFIG.BASE_WALK_SPEED
             PlayerController._originalWalkSpeedByHumanoid[humanoid] = original
             pcall(function() humanoid.WalkSpeed = CONFIG.BASE_WALK_SPEED * PlayerController._speed end)
+            if not destroyed and PlayerController._fly then
+                PlayerController._fly = false
+                PlayerController:SetFly(true)
+                -- Respawn re-locks the new character's current height without a second lift.
+                local newRoot = character:FindFirstChild("HumanoidRootPart")
+                if newRoot and PlayerController._flyAltitude then
+                    PlayerController._flyAltitude = newRoot.Position.Y
+                    if PlayerController._flyPosition then
+                        PlayerController._flyPosition.Position = Vector3.new(newRoot.Position.X, PlayerController._flyAltitude, newRoot.Position.Z)
+                    end
+                end
+            end
             if not destroyed and PlayerController._noclip then
                 PlayerController:SetNoclip(true)
             end
@@ -5077,12 +5158,16 @@ local function startWaypointMode()
     WaypointRuntime.AutoSwitchedToOriginal = false
     WaypointRuntime.ManualOverride = false
 
-    if (root.Position - points[1]).Magnitude > 3 then
+    local firstMovePoint = PlayerController:GetWaypointMovePosition(points[1])
+    local firstDistance = PlayerController:GetFly() and
+        (Vector3.new(root.Position.X - firstMovePoint.X, 0, root.Position.Z - firstMovePoint.Z)).Magnitude
+        or (root.Position - firstMovePoint).Magnitude
+    if firstDistance > 3 then
         WaypointRuntime.TargetIndex = 1
         WaypointRuntime.Moving = true
         AppState.WaypointMoveExpected = true
-        AppState.WaypointGoalPosition = points[1]
-        humanoid:MoveTo(points[1])
+        AppState.WaypointGoalPosition = firstMovePoint
+        humanoid:MoveTo(firstMovePoint)
         setEvadeStatus("Waypoint: đang đi đến Point 1", Color3.fromRGB(255, 190, 90))
     else
         WaypointRuntime.Moving = false
@@ -5159,7 +5244,11 @@ local function updateWaypointMovement(humanoid, root, enemies)
             setEvadeStatus("Waypoint lỗi điểm đích", Color3.fromRGB(255, 120, 90))
             return true
         end
-        if (root.Position - target).Magnitude <= 3 then
+        local movementTarget = PlayerController:GetWaypointMovePosition(target)
+        local targetDistance = PlayerController:GetFly() and
+            (Vector3.new(root.Position.X - movementTarget.X, 0, root.Position.Z - movementTarget.Z)).Magnitude
+            or (root.Position - movementTarget).Magnitude
+        if targetDistance <= 3 then
             WaypointRuntime.CurrentIndex = targetIndex
             WaypointRuntime.TargetIndex = nil
             WaypointRuntime.PausedTargetIndex = nil
@@ -5170,7 +5259,12 @@ local function updateWaypointMovement(humanoid, root, enemies)
             setEvadeStatus("Đã đến Point " .. tostring(targetIndex) .. " · đang kiểm tra địch", Color3.fromRGB(100, 255, 140))
         else
             AppState.WaypointMoveExpected = true
-            AppState.WaypointGoalPosition = target
+            local previousGoal = AppState.WaypointGoalPosition
+            AppState.WaypointGoalPosition = movementTarget
+            -- Nếu vừa bật Fly giữa chặng, phát lại MoveTo đúng một lần với Y đã khóa.
+            if PlayerController:GetFly() and (not previousGoal or math.abs(previousGoal.Y - movementTarget.Y) > 0.01) then
+                humanoid:MoveTo(movementTarget)
+            end
             setEvadeStatus("Waypoint: Point " .. tostring(WaypointRuntime.CurrentIndex)
                 .. " → Point " .. tostring(targetIndex), Color3.fromRGB(255, 190, 90))
         end
@@ -5204,8 +5298,9 @@ local function updateWaypointMovement(humanoid, root, enemies)
     WaypointRuntime.TargetIndex = nextIndex
     WaypointRuntime.Moving = true
     AppState.WaypointMoveExpected = true
-    AppState.WaypointGoalPosition = nextPoint
-    humanoid:MoveTo(nextPoint) -- Đi thẳng tới tọa độ, không dùng né quái/pathfinding.
+    local movementPoint = PlayerController:GetWaypointMovePosition(nextPoint)
+    AppState.WaypointGoalPosition = movementPoint
+    humanoid:MoveTo(movementPoint) -- Fly chỉ thay Y lúc di chuyển; dữ liệu waypoint XYZ không đổi.
     if enemyInRange or not WaypointRuntime.AutoAround then
         setEvadeStatus("Có địch trong " .. tostring(radius) .. " studs · đi Point " .. tostring(nextIndex),
             Color3.fromRGB(255, 190, 90))
@@ -7111,7 +7206,7 @@ do
         do
             local movementPanel = newInstance("Frame", {
                 Position = UDim2.new(0, 12, 0, 208),
-                Size = UDim2.new(0.48, -8, 0, 96),
+                Size = UDim2.new(0.48, -8, 0, 132),
                 BackgroundColor3 = C.INPUT,
                 BorderSizePixel = 0,
             }, globalPanel)
@@ -7131,8 +7226,18 @@ do
                 setStatus(message, C.GREEN)
                 return true, message
             end)
-            makeLabel(movementPanel, "Tắt Noclip khi đang nằm trong tường: nhân vật tự được đẩy lên chỗ trống.",
-                UDim2.new(0, 10, 0, 66), UDim2.new(1, -20, 0, 26), { TextSize = 8, Color = C.DIM, Wrapped = true })
+            local flySetter = makeToggle(movementPanel, "FLY · KHÓA ĐỘ CAO", UDim2.new(0, 10, 0, 66), function(enabled)
+                local ok, err = PlayerController:SetFly(enabled)
+                if not ok then return false, err or "Không bật được Fly." end
+                if callbacks.onFlyChanged then callbacks.onFlyChanged(enabled) end
+                local message = enabled
+                    and "Fly BẬT: giữ nguyên độ cao; di chuyển ngang theo tốc độ hiện tại."
+                    or "Fly TẮT: đã gỡ khóa độ cao."
+                setStatus(message, C.GREEN)
+                return true, message
+            end)
+            makeLabel(movementPanel, "Noclip độc lập. Fly giữ Y cố định; điểm waypoint vẫn lưu đủ X/Y/Z.",
+                UDim2.new(0, 10, 0, 98), UDim2.new(1, -20, 0, 26), { TextSize = 8, Color = C.DIM, Wrapped = true })
         end
 
         local automationPanel = newInstance("Frame", {
@@ -15604,6 +15709,10 @@ end
 callbacks.onNoclip = function(enabled)
     PlayerController:SetNoclip(enabled)
     SaveManager:UpdateActiveSettings({ Noclip = enabled })
+end
+
+callbacks.onFlyChanged = function(enabled)
+    SaveManager:UpdateActiveSettings({ Fly = enabled == true })
 end
 
 callbacks.onAutoFollow = function(enabled)
