@@ -422,6 +422,9 @@ do
                 Performance_DisableShadows = false,
                 Performance_DisableEffects = false,
                 Performance_DisableFog = false,
+                Performance_HideDecoration = false,
+                Performance_HideSmallObjects = false,
+                Performance_BlackoutMap = false,
             },
         }
 
@@ -1294,6 +1297,9 @@ do
         DisableShadows = false,
         DisableEffects = false,
         DisableFog = false,
+        HideDecoration = false,
+        HideSmallObjects = false,
+        BlackoutMap = false,
     }
     local snapshots = setmetatable({}, { __mode = "k" })
     local enemyModels = setmetatable({}, { __mode = "k" })
@@ -1346,10 +1352,53 @@ do
             or instance:IsA("PostEffect")
     end
 
+    local findEnemyEntityFrom -- forward declaration for protected-world filtering
+    local function isProtectedWorldPart(instance)
+        local node = instance
+        while node and node ~= workspace do
+            local name = string.lower(tostring(node.Name or ""))
+            if name:match("^enemy_") or name:find("waypoint", 1, true) or name:find("player", 1, true)
+                or name:find("character", 1, true) or name:find("spawn", 1, true)
+                or name:find("portal", 1, true) or name:find("door", 1, true)
+                or name:find("gate", 1, true) or name:find("objective", 1, true)
+                or name:find("tower", 1, true) or name:find("turret", 1, true)
+                or name:find("chest", 1, true) or name:find("collect", 1, true)
+                or name:find("interact", 1, true) then return true end
+            node = node.Parent
+        end
+        return findEnemyEntityFrom and findEnemyEntityFrom(instance) ~= nil
+    end
+
+    local function isDecorationPart(instance)
+        local node = instance
+        while node and node ~= workspace do
+            local name = string.lower(tostring(node.Name or ""))
+            if name:find("decor", 1, true) or name:find("foliage", 1, true)
+                or name:find("tree", 1, true) or name:find("bush", 1, true)
+                or name:find("grass", 1, true) or name:find("rock", 1, true)
+                or name:find("pebble", 1, true) or name:find("flower", 1, true) then return true end
+            node = node.Parent
+        end
+        return false
+    end
+
     local function applyWorldInstance(instance)
         if not instance or destroyed then return end
 
         if instance:IsA("BasePart") then
+            local protected = isProtectedWorldPart(instance)
+            if not protected and options.BlackoutMap then
+                saveAndSet(instance, "BlackoutMap.Color", "Color", Color3.fromRGB(12, 12, 12))
+                saveAndSet(instance, "BlackoutMap.Material", "Material", Enum.Material.SmoothPlastic)
+                saveAndSet(instance, "BlackoutMap.Reflectance", "Reflectance", 0)
+            end
+            if not protected and options.HideDecoration and instance.CanCollide == false and isDecorationPart(instance) then
+                saveAndSet(instance, "HideDecoration.LocalTransparencyModifier", "LocalTransparencyModifier", 1)
+            end
+            if not protected and options.HideSmallObjects and instance.CanCollide == false
+                and math.max(instance.Size.X, instance.Size.Y, instance.Size.Z) <= 1.25 then
+                saveAndSet(instance, "HideSmallObjects.LocalTransparencyModifier", "LocalTransparencyModifier", 1)
+            end
             if options.SimplifyMap then
                 saveAndSet(instance, "SmoothMap.Material", "Material", Enum.Material.SmoothPlastic)
                 saveAndSet(instance, "SmoothMap.MaterialVariant", "MaterialVariant", "")
@@ -1525,7 +1574,7 @@ do
         end)
     end
 
-    local function findEnemyEntityFrom(instance)
+    findEnemyEntityFrom = function(instance)
         local node = instance
         while node and node ~= workspace do
             -- Entity root itself may be a Model, Folder, or another container type.
@@ -1653,6 +1702,15 @@ do
                 restoreSlot("DisableFog.Density")
                 restoreSlot("DisableFog.Haze")
             end
+        elseif name == "HideDecoration" or name == "HideSmallObjects" or name == "BlackoutMap" then
+            if options[name] then
+                scanWorldForEnabledOptions()
+            else
+                restoreSlot(name .. ".LocalTransparencyModifier")
+                restoreSlot(name .. ".Color")
+                restoreSlot(name .. ".Material")
+                restoreSlot(name .. ".Reflectance")
+            end
         end
 
         return true, options[name] and "Da bat toi uu." or "Da khoi phuc tuy chon."
@@ -1701,6 +1759,13 @@ do
         if not options.DisableEffects then
             restoreSlot("DisableEffects.Enabled")
         end
+        if not options.HideDecoration then restoreSlot("HideDecoration.LocalTransparencyModifier") end
+        if not options.HideSmallObjects then restoreSlot("HideSmallObjects.LocalTransparencyModifier") end
+        if not options.BlackoutMap then
+            restoreSlot("BlackoutMap.Color")
+            restoreSlot("BlackoutMap.Material")
+            restoreSlot("BlackoutMap.Reflectance")
+        end
         if not options.DisableFog then
             restoreSlot("DisableFog.FogStart")
             restoreSlot("DisableFog.FogEnd")
@@ -1709,7 +1774,8 @@ do
         end
 
         local worldEnabled = options.SimplifyMap or options.HideTextures
-            or options.DisableShadows or options.DisableEffects
+            or options.DisableShadows or options.DisableEffects or options.HideDecoration
+            or options.HideSmallObjects or options.BlackoutMap
         if worldEnabled then
             scanWorldForEnabledOptions()
         end
@@ -8792,6 +8858,8 @@ do
             { "LOW", "LOW", "Giảm texture, vật liệu, bóng và hiệu ứng." },
             { "ULTRA_LOW", "ULTRA LOW", "Giảm tối đa; có thể ẩn cả mô hình quái." },
             { "EXTREME_LOW", "EXTREME LOW", "Tối giản hình ảnh tối đa; vẫn giữ va chạm và logic game." },
+            { "POTATO", "POTATO MODE", "Ẩn trang trí + vật thể nhỏ không va chạm; giảm tải hình ảnh mạnh." },
+            { "BLACKOUT", "BLACKOUT MAP", "Làm tối bản đồ, bỏ phản chiếu và vật liệu nặng." },
         }
         local activePerformanceMode = "NORMAL"
         local function refreshPerformanceModeButtons(mode)
@@ -8815,8 +8883,9 @@ do
             end)
         end
         refreshPerformanceModeButtons("NORMAL")
+        local performanceCustomY = 29 + math.ceil(#performanceModes / 2) * 34 + 8
         makeLabel(performanceScroll, "Custom options (changing any option switches the preset to CUSTOM):",
-            UDim2.new(0, 10, 0, 137), UDim2.new(1, -20, 0, 25),
+            UDim2.new(0, 10, 0, performanceCustomY), UDim2.new(1, -20, 0, 25),
             { TextSize = 8, Color = C.DIM, Wrapped = true })
         local performanceRows = {
             { "HideEnemyModels", "CHỈ HIỆN THANH HP QUÁI", "Ẩn mô hình 3D ở máy bạn; giữ HP, vị trí và va chạm." },
@@ -8825,9 +8894,12 @@ do
             { "DisableShadows", "TẮT ĐỔ BÓNG", "Tắt GlobalShadows và CastShadow." },
             { "DisableEffects", "TẮT HIỆU ỨNG", "Tắt Particle, Trail, Beam, đèn và hiệu ứng hậu kỳ." },
             { "DisableFog", "TẮT SƯƠNG MÙ", "Giảm Fog và Atmosphere để nhìn bản đồ rõ hơn." },
+            { "HideDecoration", "ẨN CÂY / ĐÁ / TRANG TRÍ", "Ẩn phần trang trí không va chạm; không xóa Instance." },
+            { "HideSmallObjects", "ẨN VẬT THỂ NHỎ", "Ẩn Part nhỏ không va chạm; giữ vật thể gameplay." },
+            { "BlackoutMap", "BLACKOUT MAP (LÀM ĐEN) ", "Đổi màu tối, SmoothPlastic và tắt phản chiếu; có thể khôi phục." },
         }
         for index, row in ipairs(performanceRows) do
-            local y = 167 + (index - 1) * 47
+            local y = performanceCustomY + 30 + (index - 1) * 47
             local optionName = row[1]
             local setToggle = makeToggle(performanceScroll, row[2], UDim2.new(0, 10, 0, y), function(enabled)
                 callbacks.onPerformanceChanged(optionName, enabled)
@@ -8837,7 +8909,7 @@ do
                 UDim2.new(1, -30, 0, 17), { TextSize = 8, Color = C.DIM })
         end
         -- Anti-AFK tach rieng khoi cac tuy chon do hoa.
-        local antiAfkY = 167 + #performanceRows * 47 + 8
+        local antiAfkY = performanceCustomY + 30 + #performanceRows * 47 + 8
         antiAfkSetter = makeToggle(performanceScroll, "ANTI-AFK (CHỐNG TỰ NGẮT KHI IDLE)",
             UDim2.new(0, 10, 0, antiAfkY), function(enabled)
                 local ok, message = callbacks.onAntiAFKChanged(enabled)
@@ -15458,6 +15530,9 @@ callbacks.onClose = function()
             Performance_DisableShadows = false,
             Performance_DisableEffects = false,
             Performance_DisableFog = false,
+            Performance_HideDecoration = false,
+            Performance_HideSmallObjects = false,
+            Performance_BlackoutMap = false,
         })
     end)
 
@@ -15908,11 +15983,13 @@ table.insert(runtimeConnections, matchWatchConnection)
 
 
 local PERFORMANCE_PRESETS = {
-    NORMAL = { HideEnemyModels = false, SimplifyMap = false, HideTextures = false, DisableShadows = false, DisableEffects = false, DisableFog = false },
-    BALANCED = { HideEnemyModels = false, SimplifyMap = false, HideTextures = false, DisableShadows = true, DisableEffects = false, DisableFog = false },
-    LOW = { HideEnemyModels = false, SimplifyMap = true, HideTextures = true, DisableShadows = true, DisableEffects = true, DisableFog = true },
-    ULTRA_LOW = { HideEnemyModels = true, SimplifyMap = true, HideTextures = true, DisableShadows = true, DisableEffects = true, DisableFog = true },
-    EXTREME_LOW = { HideEnemyModels = true, SimplifyMap = true, HideTextures = true, DisableShadows = true, DisableEffects = true, DisableFog = true },
+    NORMAL = { HideEnemyModels = false, SimplifyMap = false, HideTextures = false, DisableShadows = false, DisableEffects = false, DisableFog = false, HideDecoration = false, HideSmallObjects = false, BlackoutMap = false },
+    BALANCED = { HideEnemyModels = false, SimplifyMap = false, HideTextures = false, DisableShadows = true, DisableEffects = false, DisableFog = false, HideDecoration = false, HideSmallObjects = false, BlackoutMap = false },
+    LOW = { HideEnemyModels = false, SimplifyMap = true, HideTextures = true, DisableShadows = true, DisableEffects = true, DisableFog = true, HideDecoration = false, HideSmallObjects = false, BlackoutMap = false },
+    ULTRA_LOW = { HideEnemyModels = true, SimplifyMap = true, HideTextures = true, DisableShadows = true, DisableEffects = true, DisableFog = true, HideDecoration = true, HideSmallObjects = false, BlackoutMap = false },
+    EXTREME_LOW = { HideEnemyModels = true, SimplifyMap = true, HideTextures = true, DisableShadows = true, DisableEffects = true, DisableFog = true, HideDecoration = true, HideSmallObjects = true, BlackoutMap = false },
+    POTATO = { HideEnemyModels = true, SimplifyMap = true, HideTextures = true, DisableShadows = true, DisableEffects = true, DisableFog = true, HideDecoration = true, HideSmallObjects = true, BlackoutMap = false },
+    BLACKOUT = { HideEnemyModels = false, SimplifyMap = true, HideTextures = true, DisableShadows = true, DisableEffects = true, DisableFog = true, HideDecoration = false, HideSmallObjects = false, BlackoutMap = true },
 }
 
 callbacks.onPerformancePreset = function(mode)
@@ -15931,7 +16008,7 @@ callbacks.onPerformancePreset = function(mode)
     end
     SaveManager:UpdateActiveSettings(settings)
     if api then
-        local labels = { NORMAL = "NORMAL", BALANCED = "BALANCED", LOW = "LOW", ULTRA_LOW = "ULTRA LOW", EXTREME_LOW = "EXTREME LOW" }
+        local labels = { NORMAL = "NORMAL", BALANCED = "BALANCED", LOW = "LOW", ULTRA_LOW = "ULTRA LOW", EXTREME_LOW = "EXTREME LOW", POTATO = "POTATO MODE", BLACKOUT = "BLACKOUT MAP" }
         api.setStatus("Đã áp dụng chế độ " .. labels[mode] .. " (thủ công).", Color3.fromRGB(47, 163, 100))
     end
     return true
@@ -16256,6 +16333,9 @@ local function applyFileSettings(data)
         DisableShadows = settings.Performance_DisableShadows == true,
         DisableEffects = settings.Performance_DisableEffects == true,
         DisableFog = settings.Performance_DisableFog == true,
+        HideDecoration = settings.Performance_HideDecoration == true,
+        HideSmallObjects = settings.Performance_HideSmallObjects == true,
+        BlackoutMap = settings.Performance_BlackoutMap == true,
     }
     local performanceMode = settings.PerformanceMode
     if PERFORMANCE_PRESETS[performanceMode] then
