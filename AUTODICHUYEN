@@ -5247,6 +5247,7 @@ local function startWaypointMode()
     WaypointRuntime.ScanRadius = math.clamp(tonumber(WaypointRuntime.ScanRadius) or 60, 1, 1000)
     WaypointRuntime.Enabled = true
     WaypointRuntime.AutoSwitchedToOriginal = false
+    WaypointRuntime.SmartEvadeMatchNumber = nil
     WaypointRuntime.ManualOverride = false
 
     local firstMovePoint = PlayerController:GetWaypointMovePosition(points[1])
@@ -5274,6 +5275,7 @@ local function stopAllEvadeModes()
     WaypointRuntime.Enabled = false
     WaypointRuntime.AutoEvadeEnabled = false
     WaypointRuntime.AutoSwitchedToOriginal = false
+    WaypointRuntime.SmartEvadeMatchNumber = nil
     WaypointRuntime.PausedTargetIndex = nil
     WaypointRuntime.ManualOverride = false
     AppState.IsActive = false
@@ -5297,6 +5299,11 @@ local function switchToOriginalSmartEvade(reason)
     haltWaypointMovement()
     WaypointRuntime.Enabled = false
     WaypointRuntime.AutoSwitchedToOriginal = true
+    -- Ghi lại trận đã chuyển sang Smart Evade để chỉ khôi phục Waypoint
+    -- khi MatchScanner xác nhận một trận mới (không bật lại giữa trận hiện tại).
+    local matchSnapshot = MatchScanner and MatchScanner.GetSnapshot and MatchScanner:GetSnapshot()
+    WaypointRuntime.SmartEvadeMatchNumber = tonumber(matchSnapshot and matchSnapshot.MatchNumber)
+        or tonumber(WaypointRuntime.LastStartedMatch) or 1
     WaypointRuntime.PausedTargetIndex = nil
     WaypointRuntime.ManualOverride = false
     AppState.WaypointMoveExpected = false
@@ -10311,7 +10318,11 @@ function MacroEngine:_queueAction(action, eventTime, reservedSeq)
         end
     end
     table.insert(self.Actions, insertAt, action)
-    if self.Recording and self._recordKey and api and api.setMacroRecordPreview then
+    -- PlaceUnit mang theo payload Remote lớn. Không JSONEncode toàn bộ Macro ngay
+    -- trong callback Remote của thao tác đặt Unit; worker ánh xạ ID bên dưới sẽ cập nhật
+    -- preview sau khi xác nhận Model. File cuối vẫn được encode đầy đủ trong _saveRecord.
+    if self.Recording and self._recordKey and api and api.setMacroRecordPreview
+        and action.Type ~= "PlaceUnit" then
         local cleanActions = {}
         for _, source in ipairs(self.Actions) do
             local clean = {}
@@ -13004,21 +13015,42 @@ function MacroEngine:_recordRemote(remote, args, eventTime, response, eventSeq, 
             return
         end
 
+        -- Encode params đúng một lần rồi tái sử dụng trong RemoteArgs[2]. Trước đây
+        -- cùng một bảng lớn bị traverse/encode hai lần ngay trên luồng Remote PlaceUnit.
         local encodedPlacementParams = encodeMacroValue(params)
         local rawRemoteValues = {}
-        for i = 1, args.n do
-            -- Preserve nil argument slots so table.unpack(..., 1, N) restores the exact arity.
-            rawRemoteValues[i] = args[i] == nil and { __macroType = "Nil" } or args[i]
-        end
-        local encodedRemoteValues = encodeMacroValue(rawRemoteValues)
-        local encodedRemoteArgs = { N = args.n, Values = encodedRemoteValues }
+        local encodedRemoteValues = {}
         local payloadComplete = not macroPayloadHasUnsupported(encodedPlacementParams)
-            and not macroPayloadHasUnsupported(encodedRemoteArgs)
+        for i = 1, args.n do
+            -- Giữ nguyên nil slot và đủ arity của Remote gốc để Replay unpack chính xác.
+            local rawValue = args[i] == nil and { __macroType = "Nil" } or args[i]
+            rawRemoteValues[i] = rawValue
+            if i == 2 then
+                encodedRemoteValues[i] = encodedPlacementParams
+            else
+                local encodedValue = encodeMacroValue(rawValue)
+                encodedRemoteValues[i] = encodedValue
+                if payloadComplete and macroPayloadHasUnsupported(encodedValue) then
+                    payloadComplete = false
+                end
+            end
+        end
+        local encodedRemoteArgs = { N = args.n, Values = encodedRemoteValues }
         local isBanana = isBananaMacroUnit(unitId)
         local pathIndex = macroPayloadFindField(params, "PathIndex")
         local distanceAlongPath = macroPayloadFindField(params, "DistanceAlongPath")
-        if pathIndex == nil then pathIndex = macroPayloadFindField(rawRemoteValues, "PathIndex") end
-        if distanceAlongPath == nil then distanceAlongPath = macroPayloadFindField(rawRemoteValues, "DistanceAlongPath") end
+        -- Remote args 1/2 đã là Unit name và params; chỉ tìm ở args bổ sung
+        -- nếu Remote thực sự có thêm tham số, tránh quét lại toàn bộ params lần thứ hai.
+        if pathIndex == nil or distanceAlongPath == nil then
+            for i = 3, args.n do
+                local extra = rawRemoteValues[i]
+                if pathIndex == nil then pathIndex = macroPayloadFindField(extra, "PathIndex") end
+                if distanceAlongPath == nil then
+                    distanceAlongPath = macroPayloadFindField(extra, "DistanceAlongPath")
+                end
+                if pathIndex ~= nil and distanceAlongPath ~= nil then break end
+            end
+        end
         local pathMetadataCaptured = pathIndex ~= nil and distanceAlongPath ~= nil
         local action = self:_queueAction({
             Valid = params.Valid ~= false,
@@ -16400,10 +16432,31 @@ end
 
 local function handleEvadeWaveSnapshot(snapshot)
     if destroyed or type(snapshot) ~= "table" then return end
+    local runtime = Treost.WaypointRuntime
     local wave = tonumber(snapshot.Wave)
-    if Treost.WaypointRuntime.Enabled and Treost.WaypointRuntime.WaveThreshold > 0
-        and not Treost.WaypointRuntime.OverWave
-        and wave and wave >= Treost.WaypointRuntime.WaveThreshold then
+    local matchNumber = tonumber(snapshot.MatchNumber)
+
+    -- Sau khi đạt ngưỡng, Smart Evade chỉ chạy đến hết trận đó.
+    -- Khi Scanner phát hiện Wave 1/2 của trận kế tiếp, khởi động lại Waypoint từ Point 1.
+    -- Nếu nhân vật chưa sẵn sàng hoặc file thiếu điểm, giữ trạng thái chờ và thử lại ở snapshot sau.
+    if runtime.AutoEvadeEnabled and runtime.AutoSwitchedToOriginal
+        and snapshot.Result == "IN PROGRESS" and wave and wave <= 2
+        and matchNumber and matchNumber > (tonumber(runtime.SmartEvadeMatchNumber) or 0) then
+        local restored, restoreMessage = Treost.startWaypointMode()
+        if restored then
+            runtime.LastStartedMatch = matchNumber
+            runtime.SmartEvadeMatchNumber = nil
+            if api and api.setEvadeStatus then
+                api.setEvadeStatus("MODE: WAYPOINT · trận mới · Point 1", Color3.fromRGB(100, 255, 140))
+            end
+        elseif api and api.setEvadeStatus then
+            api.setEvadeStatus("Chờ khôi phục Waypoint: " .. tostring(restoreMessage), Color3.fromRGB(255, 190, 90))
+        end
+        return
+    end
+
+    if runtime.Enabled and runtime.WaveThreshold > 0 and not runtime.OverWave
+        and wave and wave >= runtime.WaveThreshold then
         Treost.switchToOriginalSmartEvade("wave")
     end
 end
