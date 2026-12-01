@@ -10,8 +10,10 @@
         HP trùng lặp. Lõi TREOST giữ obstacle memory, Spherecast, dự đoán và movement.
       - Theme giao diện chuyển sang đỏ; Webhook gửi Macro JSON và Evade JSON.
       - Record, serializer, hooks, và cách lưu Macro giữ nguyên từ CFW.
-      - Replay dùng FIFO theo thứ tự Action của JSON; trường Time chỉ là metadata,
-        không điều khiển lịch chạy. Mỗi Action thử tối đa 3 lần cách nhau 1 giây rồi xoay xuống cuối hàng đợi; ưu tiên PlaceUnit, UpgradeUnit, sau đó các Action khác.
+      - Khi Save Record, toàn bộ PlaceUnit được gom lên đầu JSON và sắp theo Order.
+      - Replay đặt đủ tất cả PlaceUnit trước: mỗi lượt thử tối đa 15 lần, lỗi thì xoay vòng
+        qua các Unit còn lại rồi thử tiếp; chỉ khi đặt đủ mới chạy UpgradeUnit và Action khác.
+        Các Action không phải PlaceUnit thử tối đa 3 lần mỗi lượt, cách nhau 1 giây.
 
     LƯU Ý:
       - Waypoint mode chỉ dùng enemy detection radius rồi MoveTo trực tiếp;
@@ -7657,7 +7659,7 @@ do
         end)
 
         makeLabel(macroScroll,
-            "FIFO FIXED: mỗi Action thử tối đa 3 lần cách 1s rồi chuyển cuối hàng; ưu tiên PlaceUnit > UpgradeUnit > Action khác",
+            "PLACE FIRST: gom PlaceUnit lên đầu, thử 15 lần/lượt đến khi đặt đủ tất cả Unit; sau đó Upgrade > Action khác (3 lần/lượt)",
             UDim2.new(0, 6, 0, 289), UDim2.new(1, -12, 0, 28), {
                 TextSize = 9, Color = C.YELLOW, Wrapped = true,
             })
@@ -12577,6 +12579,8 @@ function MacroEngine:_saveRecord(reason)
     end
 
     local cleanActions = {}
+    local cleanPlaceActions = {}
+    local cleanOtherActions = {}
     local discardedInvalidSells = 0
     local supportedActionTypes = {
         PlaceUnit = true, SellUnit = true, UpgradeUnit = true,
@@ -12638,9 +12642,23 @@ function MacroEngine:_saveRecord(reason)
                         and "EXPLICIT_REMOTE" or "LEGACY_UNVERIFIED"
                 end
             end
-            table.insert(cleanActions, clean)
+            if clean.Type == "PlaceUnit" then
+                table.insert(cleanPlaceActions, clean)
+            else
+                table.insert(cleanOtherActions, clean)
+            end
         end
     end
+    -- Sau khi Record xong: gom toàn bộ dữ liệu đặt Unit lên đầu JSON.
+    -- PlaceUnit được sắp theo Order thực tế trong trận; các Action còn lại giữ thứ tự thời gian.
+    table.sort(cleanPlaceActions, function(a, b)
+        local oa, ob = tonumber(a.Order) or math.huge, tonumber(b.Order) or math.huge
+        if oa ~= ob then return oa < ob end
+        return (tonumber(a.Time) or 0) < (tonumber(b.Time) or 0)
+    end)
+    for _, action in ipairs(cleanPlaceActions) do table.insert(cleanActions, action) end
+    for _, action in ipairs(cleanOtherActions) do table.insert(cleanActions, action) end
+
     local unresolvedPlaces = 0
     local incompletePayloads = 0
     local bananaWithoutTopLevelPathMetadata = 0
@@ -14741,7 +14759,7 @@ function MacroEngine:_startReplayRun(ctx, isAutoRepeat)
     if api then
         api.setMacroPlayUI(true, true)
         api.setMacroStatus(string.format(
-            "MACRO STARTED · %d ACTIONS · ALL ACTIONS 3 attempts / 1s then rotate · PRIORITY PlaceUnit > UpgradeUnit > others",
+            "MACRO STARTED · %d ACTIONS · PLACE 15 attempts / 1s until all placed · THEN Upgrade > others",
             #actions), true)
     end
 
@@ -14805,19 +14823,35 @@ function MacroEngine:_startReplayRun(ctx, isAutoRepeat)
                 break
             end
 
-            -- Luôn ưu tiên PlaceUnit trước, sau đó UpgradeUnit, cuối cùng các Action khác.
-            -- Giữ thứ tự gốc trong cùng một nhóm bằng Index.
+            -- Phase 1: xử lý HẾT PlaceUnit trước. Action đặt lỗi sẽ quay lại cuối vòng
+            -- PlaceUnit và được thử tiếp; Upgrade/Sell/Action khác tuyệt đối chưa chạy.
+            -- Phase 2: chỉ khi không còn PlaceUnit chờ mới chạy UpgradeUnit rồi Action khác.
+            local hasPendingPlace = false
+            for _, queued in ipairs(pendingQueue) do
+                if tostring(queued.Action and queued.Action.Type or "") == "PlaceUnit" then
+                    hasPendingPlace = true
+                    break
+                end
+            end
             table.sort(pendingQueue, function(a, b)
                 local function priority(item)
                     local kind = tostring(item.Action and item.Action.Type or "")
-                    if kind == "PlaceUnit" then return 1 end
-                    if kind == "UpgradeUnit" then return 2 end
-                    return 3
+                    if hasPendingPlace then
+                        return kind == "PlaceUnit" and 1 or 9
+                    end
+                    if kind == "UpgradeUnit" then return 1 end
+                    return 2
                 end
                 local ca, cb = tonumber(a.RetryCycle) or 0, tonumber(b.RetryCycle) or 0
                 if ca ~= cb then return ca < cb end
                 local pa, pb = priority(a), priority(b)
                 if pa ~= pb then return pa < pb end
+                if tostring(a.Action and a.Action.Type or "") == "PlaceUnit"
+                    and tostring(b.Action and b.Action.Type or "") == "PlaceUnit" then
+                    local oa = tonumber(a.Action.Order) or tonumber(a.Index) or math.huge
+                    local ob = tonumber(b.Action.Order) or tonumber(b.Index) or math.huge
+                    if oa ~= ob then return oa < ob end
+                end
                 return (tonumber(a.Index) or 0) < (tonumber(b.Index) or 0)
             end)
             local entry = table.remove(pendingQueue, 1)
@@ -14833,6 +14867,8 @@ function MacroEngine:_startReplayRun(ctx, isAutoRepeat)
             local actionOK, message = false, "Action chưa hoàn tất"
             local actionStart = os.clock()
             local attemptNumber = 0
+            local isPlacementAction = tostring(action.Type or "") == "PlaceUnit"
+            local maxAttempts = isPlacementAction and 15 or 3
             while self.Playing and token == self._playToken
                 and runGeneration == self._replayRunGeneration do
                 if isMacroContextEnded(ctx) then break end
@@ -14857,11 +14893,12 @@ function MacroEngine:_startReplayRun(ctx, isAutoRepeat)
                     self._waitingQueue[#self._waitingQueue + 1] = queued.Action
                 end
                 self._waitingQueue[#self._waitingQueue + 1] = action
-                if attemptNumber >= 3 then break end
+                if attemptNumber >= maxAttempts then break end
                 if api then
                     api.setMacroStatus(string.format(
-                        "ACTION RETRY · %d/%d · lần %d/3 · thử lại sau 1s · %s",
-                        index, #actions, attemptNumber, message), false)
+                        "ACTION RETRY · %d/%d · %s lần %d/%d · thử lại sau 1s · %s",
+                        index, #actions, isPlacementAction and "PLACE" or "ACTION",
+                        attemptNumber, maxAttempts, message), false)
                 end
                 if not waitReplayDelay(1) then break end
             end
@@ -14905,8 +14942,9 @@ function MacroEngine:_startReplayRun(ctx, isAutoRepeat)
                     index, tostring(action.Type), attemptNumber, tostring(message)))
                 if api then
                     api.setMacroStatus(string.format(
-                        "ROTATED TO QUEUE TAIL · Action %d/%d · 3 lần chưa thành công · chuyển cuối hàng · còn %d Action chờ · %s",
-                        index, #actions, #pendingQueue - 1, tostring(message)), false)
+                        "ROTATED TO QUEUE TAIL · %s %d/%d lần · còn %d Action chờ · %s",
+                        isPlacementAction and "PLACE" or "ACTION", attemptNumber, maxAttempts,
+                        #pendingQueue - 1, tostring(message)), false)
                 end
             end
         end
@@ -14930,7 +14968,7 @@ function MacroEngine:_startReplayRun(ctx, isAutoRepeat)
             end
         end
     end)
-    return true, "Macro đã bắt đầu: mỗi Action thử tối đa 3 lần cách nhau 1 giây rồi chuyển cuối hàng; ưu tiên PlaceUnit, UpgradeUnit, sau đó Action khác."
+    return true, "Macro đã bắt đầu: tất cả PlaceUnit được thử tối đa 15 lần/lượt, xoay vòng đến khi đặt đủ toàn bộ Unit; sau đó mới chạy UpgradeUnit và các Action khác (mỗi Action khác tối đa 3 lần/lượt)."
 end
 
 function MacroEngine:StartPlay(isAutoRepeat, forcedContext)
