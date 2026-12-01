@@ -11,7 +11,7 @@
       - Theme giao diện chuyển sang đỏ; Webhook gửi Macro JSON và Evade JSON.
       - Record, serializer, hooks, và cách lưu Macro giữ nguyên từ CFW.
       - Replay dùng FIFO theo thứ tự Action của JSON; trường Time chỉ là metadata,
-        không điều khiển lịch chạy. PlaceUnit đầu retry 10 giây; action sau thử 10 lần cách nhau 1 giây rồi xoay xuống cuối hàng đợi.
+        không điều khiển lịch chạy. Mỗi Action thử tối đa 3 lần cách nhau 1 giây rồi xoay xuống cuối hàng đợi; ưu tiên PlaceUnit, UpgradeUnit, sau đó các Action khác.
 
     LƯU Ý:
       - Waypoint mode chỉ dùng enemy detection radius rồi MoveTo trực tiếp;
@@ -5277,7 +5277,17 @@ local function startWaypointMode(forceContinuous)
         AppState.WaypointMoveExpected = true
         AppState.WaypointGoalPosition = firstMovePoint
         humanoid:MoveTo(firstMovePoint)
-        setEvadeStatus("Waypoint: đang đi đến Point " .. tostring(nearestIndex), Color3.fromRGB(255, 190, 90))
+        setEvadeStatus("Waypoint: đang đi đến Point gần nhất " .. tostring(nearestIndex), Color3.fromRGB(255, 190, 90))
+    elseif forceContinuous == true then
+        -- Đã đứng ngay tại Point gần nhất: không đứng chờ quái, chuyển thẳng sang Point kế tiếp.
+        local nextIndex = (nearestIndex % #points) + 1
+        local nextMovePoint = PlayerController:GetWaypointMovePosition(points[nextIndex])
+        WaypointRuntime.TargetIndex = nextIndex
+        WaypointRuntime.Moving = true
+        AppState.WaypointMoveExpected = true
+        AppState.WaypointGoalPosition = nextMovePoint
+        humanoid:MoveTo(nextMovePoint)
+        setEvadeStatus("Waypoint trận mới · đang đi Point " .. tostring(nextIndex), Color3.fromRGB(255, 190, 90))
     else
         WaypointRuntime.Moving = false
         AppState.WaypointMoveExpected = false
@@ -7647,7 +7657,7 @@ do
         end)
 
         makeLabel(macroScroll,
-            "FIFO FIXED: PlaceUnit đầu thử lại mỗi 10s; Action khác thử 10 lần cách 1s rồi chuyển cuối hàng đợi đến khi thành công",
+            "FIFO FIXED: mỗi Action thử tối đa 3 lần cách 1s rồi chuyển cuối hàng; ưu tiên PlaceUnit > UpgradeUnit > Action khác",
             UDim2.new(0, 6, 0, 289), UDim2.new(1, -12, 0, 28), {
                 TextSize = 9, Color = C.YELLOW, Wrapped = true,
             })
@@ -9698,9 +9708,11 @@ callbacks.onAutoEvadeChanged = function(enabled)
         return false, message
     end
 
-    Treost.WaypointRuntime.LastStartedMatch = MatchScanner.CurrentMatch
     local snapshot = MatchScanner:GetSnapshot()
     local currentWave = tonumber(snapshot and snapshot.Wave)
+    -- Nếu đang ở lobby/chưa có Wave, coi trận đầu tiên sắp bắt đầu là match mới.
+    Treost.WaypointRuntime.LastStartedMatch = MatchScanner.CurrentMatch
+        - ((snapshot and snapshot.Result == "IN PROGRESS" and currentWave ~= nil) and 0 or 1)
     if Treost.WaypointRuntime.WaveThreshold > 0 and not Treost.WaypointRuntime.OverWave
         and currentWave and currentWave >= Treost.WaypointRuntime.WaveThreshold then
         Treost.switchToOriginalSmartEvade("already reached threshold")
@@ -11733,6 +11745,66 @@ local function isKnownSummonedCompanionName(name)
         or normalized:find("chicken", 1, true) ~= nil
 end
 
+-- Buddy có thể sinh Model phụ trong Entities. Chỉ loại Model phụ có metadata summon/clone,
+-- hoặc bản sao Buddy gần Unit chính mà không có PlaceUnit request riêng.
+local function hasSummonedModelMarker(model)
+    if not model then return false end
+    local markerNames = {
+        issummoned = true, summoned = true, issummon = true, summon = true,
+        iscompanion = true, companion = true, isclone = true, clone = true,
+        spawnedby = true, summonedby = true,
+    }
+    local function isMarker(key, value)
+        local normalized = string.lower(tostring(key or "")):gsub("[^%w]", "")
+        if not markerNames[normalized] then return false end
+        if type(value) == "boolean" then return value end
+        if type(value) == "number" then return value ~= 0 end
+        if type(value) == "string" then
+            local v = value:lower()
+            return v ~= "" and v ~= "false" and v ~= "0" and v ~= "none"
+        end
+        return value ~= nil
+    end
+    local ok, attrs = pcall(function() return model:GetAttributes() end)
+    if ok then
+        for key, value in pairs(attrs) do
+            if isMarker(key, value) then return true end
+        end
+    end
+    local descendantsOK, descendants = pcall(function() return model:GetDescendants() end)
+    if descendantsOK then
+        for _, node in ipairs(descendants) do
+            local valueOK, value = pcall(function()
+                if node:IsA("ValueBase") then return node.Value end
+                return nil
+            end)
+            if valueOK and isMarker(node.Name, value) then return true end
+            local nodeAttrsOK, nodeAttrs = pcall(function() return node:GetAttributes() end)
+            if nodeAttrsOK then
+                for key, attrValue in pairs(nodeAttrs) do
+                    if isMarker(key, attrValue) then return true end
+                end
+            end
+        end
+    end
+    return false
+end
+
+local function isNearbyDuplicateBuddy(self, model, pos)
+    if not model or not pos or not string.lower(tostring(model.Name or "")):find("buddy", 1, true) then
+        return false
+    end
+    if self:_hasPendingPlaceMatch(model, pos) then return false end
+    for trackedModel, info in pairs(self._trackedUnits or {}) do
+        if trackedModel ~= model and info
+            and string.lower(tostring(info.name or "")):find("buddy", 1, true)
+            and info.pos and (info.pos - pos).Magnitude <= 8 then
+            return true
+        end
+    end
+    return false
+end
+
 --[[
   _onEntityAdded(model): callback khi Entities.ChildAdded.
   Chạy trong task.spawn để không block ChildAdded.
@@ -11782,6 +11854,18 @@ function MacroEngine:_onEntityAdded(model)
     end
 
     if id and pos then
+        local hasOwnPlaceRequest = self:_hasPendingPlaceMatch(model, pos)
+        local summonMarked = hasSummonedModelMarker(model) and not hasOwnPlaceRequest
+        local knownSummonWithoutPlace = isKnownSummonedCompanionName(model.Name) and not hasOwnPlaceRequest
+        local buddyDuplicate = isNearbyDuplicateBuddy(self, model, pos)
+        if summonMarked or knownSummonWithoutPlace or buddyDuplicate then
+            local reason = summonMarked and "có metadata Summon/Clone"
+                or (knownSummonWithoutPlace and "Bunny/Chicken không có Place request riêng"
+                or "Buddy phụ gần Unit chính, không có Place request riêng")
+            self:_diag("OBSERVER", "Bỏ qua Model phụ " .. tostring(model.Name) .. " ID " .. tostring(id)
+                .. ": " .. reason .. "; không đăng ký Level watcher.")
+            return
+        end
         self:_registerTrackedUnit(model, id, pos, detectClock)
         -- Owner/ID có thể chỉ xuất hiện sau khi Hook đã nhận request; kiểm tra lại ở thời điểm
         -- đã có đủ dữ liệu để tránh tạo Place fallback trùng với request vừa replicate.
@@ -14657,7 +14741,7 @@ function MacroEngine:_startReplayRun(ctx, isAutoRepeat)
     if api then
         api.setMacroPlayUI(true, true)
         api.setMacroStatus(string.format(
-            "MACRO STARTED · %d ACTIONS · FIRST PLACE every 10s until confirmed · OTHER ACTIONS 10 attempts / 1s then rotate",
+            "MACRO STARTED · %d ACTIONS · ALL ACTIONS 3 attempts / 1s then rotate · PRIORITY PlaceUnit > UpgradeUnit > others",
             #actions), true)
     end
 
@@ -14684,7 +14768,7 @@ function MacroEngine:_startReplayRun(ctx, isAutoRepeat)
                         index, #actions, tostring(preflightSkipActions[index])), false)
                 end
             else
-                table.insert(pendingQueue, { Index = index, Action = action })
+                table.insert(pendingQueue, { Index = index, Action = action, RetryCycle = 0 })
             end
         end
 
@@ -14721,9 +14805,23 @@ function MacroEngine:_startReplayRun(ctx, isAutoRepeat)
                 break
             end
 
+            -- Luôn ưu tiên PlaceUnit trước, sau đó UpgradeUnit, cuối cùng các Action khác.
+            -- Giữ thứ tự gốc trong cùng một nhóm bằng Index.
+            table.sort(pendingQueue, function(a, b)
+                local function priority(item)
+                    local kind = tostring(item.Action and item.Action.Type or "")
+                    if kind == "PlaceUnit" then return 1 end
+                    if kind == "UpgradeUnit" then return 2 end
+                    return 3
+                end
+                local ca, cb = tonumber(a.RetryCycle) or 0, tonumber(b.RetryCycle) or 0
+                if ca ~= cb then return ca < cb end
+                local pa, pb = priority(a), priority(b)
+                if pa ~= pb then return pa < pb end
+                return (tonumber(a.Index) or 0) < (tonumber(b.Index) or 0)
+            end)
             local entry = table.remove(pendingQueue, 1)
             local index, action = entry.Index, entry.Action
-            local isFirstPlacement = firstPlaceIndex ~= nil and index == firstPlaceIndex
             if firstActionProcessed and not waitReplayDelay(1) then
                 if self.Playing and token == self._playToken and isMacroContextEnded(ctx) then
                     self:_finishReplayMatch(ctx, "Trận kết thúc trước Action " .. tostring(index))
@@ -14752,31 +14850,20 @@ function MacroEngine:_startReplayRun(ctx, isAutoRepeat)
                 end
                 if actionOK then break end
 
-                if isFirstPlacement then
-                    -- Giữ PlaceUnit đầu tiên làm gate, thử vô hạn mỗi 10 giây.
-                    self._replayState = "WAITING_FOR_FIRST_PLACE"
-                    if api then
-                        api.setMacroStatus(string.format(
-                            "FIRST PLACE WAIT · Action %d/%d · lần thử %d · thử lại sau 10s · %s",
-                            index, #actions, attemptNumber, message), false)
-                    end
-                    if not waitReplayDelay(10) then break end
-                else
-                    self._replayState = "WAITING_FOR_ACTION"
-                    self._replayBlockedIndex = index
-                    self._waitingQueue = {}
-                    for _, queued in ipairs(pendingQueue) do
-                        self._waitingQueue[#self._waitingQueue + 1] = queued.Action
-                    end
-                    self._waitingQueue[#self._waitingQueue + 1] = action
-                    if attemptNumber >= 10 then break end
-                    if api then
-                        api.setMacroStatus(string.format(
-                            "ACTION RETRY · %d/%d · lần %d/10 · thử lại sau 1s · %s",
-                            index, #actions, attemptNumber, message), false)
-                    end
-                    if not waitReplayDelay(1) then break end
+                self._replayState = "WAITING_FOR_ACTION"
+                self._replayBlockedIndex = index
+                self._waitingQueue = {}
+                for _, queued in ipairs(pendingQueue) do
+                    self._waitingQueue[#self._waitingQueue + 1] = queued.Action
                 end
+                self._waitingQueue[#self._waitingQueue + 1] = action
+                if attemptNumber >= 3 then break end
+                if api then
+                    api.setMacroStatus(string.format(
+                        "ACTION RETRY · %d/%d · lần %d/3 · thử lại sau 1s · %s",
+                        index, #actions, attemptNumber, message), false)
+                end
+                if not waitReplayDelay(1) then break end
             end
 
             if not self.Playing or token ~= self._playToken
@@ -14807,13 +14894,18 @@ function MacroEngine:_startReplayRun(ctx, isAutoRepeat)
                 }
                 lastFailureByIndex[index] = failure
                 refreshReplayFailureList()
-                table.insert(pendingQueue, { Index = index, Action = action })
+                local nextCycle = 0
+                for _, queued in ipairs(pendingQueue) do
+                    nextCycle = math.max(nextCycle, tonumber(queued.RetryCycle) or 0)
+                end
+                entry.RetryCycle = nextCycle + 1
+                table.insert(pendingQueue, entry)
                 warn(string.format(
                     "[DUY MACRO] Action %d (%s) failed %d times; moved to queue tail: %s",
                     index, tostring(action.Type), attemptNumber, tostring(message)))
                 if api then
                     api.setMacroStatus(string.format(
-                        "ROTATED TO QUEUE TAIL · Action %d/%d · 10 lần chưa thành công · còn %d Action chờ · %s",
+                        "ROTATED TO QUEUE TAIL · Action %d/%d · 3 lần chưa thành công · chuyển cuối hàng · còn %d Action chờ · %s",
                         index, #actions, #pendingQueue - 1, tostring(message)), false)
                 end
             end
@@ -14838,7 +14930,7 @@ function MacroEngine:_startReplayRun(ctx, isAutoRepeat)
             end
         end
     end)
-    return true, "Macro đã bắt đầu: PlaceUnit đầu thử lại mỗi 10 giây; Action khác thử tối đa 10 lần, cách 1 giây, rồi chuyển xuống cuối hàng đợi đến khi thành công."
+    return true, "Macro đã bắt đầu: mỗi Action thử tối đa 3 lần cách nhau 1 giây rồi chuyển cuối hàng; ưu tiên PlaceUnit, UpgradeUnit, sau đó Action khác."
 end
 
 function MacroEngine:StartPlay(isAutoRepeat, forcedContext)
@@ -16479,7 +16571,7 @@ local function handleEvadeWaveSnapshot(snapshot)
     -- Khi Scanner phát hiện trận mới, khởi động lại từ waypoint gần nhân vật nhất.
     -- Nếu nhân vật chưa sẵn sàng hoặc file thiếu điểm, giữ trạng thái chờ và thử lại ở snapshot sau.
     if runtime.AutoEvadeEnabled
-        and snapshot.Result == "IN PROGRESS" and wave and wave <= 2
+        and snapshot.Result == "IN PROGRESS"
         and matchNumber and matchNumber > (tonumber(runtime.LastStartedMatch) or 0) then
         local restored, restoreMessage = Treost.startWaypointMode(true)
         if restored then
