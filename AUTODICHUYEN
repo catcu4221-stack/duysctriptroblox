@@ -14740,6 +14740,48 @@ function MacroEngine:_runAction(action, token, ctx)
     return false, "Action Type chưa hỗ trợ: " .. actionType
 end
 
+-- Chi loc bo Buddy Minion phu khi Play Macro; Buddy chinh va action cua Buddy duoc giu nguyen.
+-- Nhan dien dung Minion1/2/3 (chap nhan Minion_1 / Minion 1), khong loc rong theo chuoi "minion".
+local function isBuddySpawnedMinionMacroUnit(unitName)
+    if type(unitName) ~= "string" then return false end
+    local normalized = string.lower(unitName):gsub("[%s_%-]", "")
+    return normalized == "minion1" or normalized == "minion2" or normalized == "minion3"
+end
+
+local function filterBuddySpawnedMinionReplayActions(actions)
+    if type(actions) ~= "table" then return 0 end
+    local minionRecordIds = {}
+    for _, action in ipairs(actions) do
+        if type(action) == "table" and action.Type == "PlaceUnit"
+            and isBuddySpawnedMinionMacroUnit(action.Unit) then
+            local id = tonumber(action.ID)
+            if id then minionRecordIds[id] = true end
+        end
+    end
+
+    local filtered, removed = {}, 0
+    local idActionTypes = { UpgradeUnit = true, SellUnit = true, ToggleAutoUpgrade = true, LockUnit = true }
+    for _, action in ipairs(actions) do
+        local remove = false
+        if type(action) == "table" then
+            if action.Type == "PlaceUnit" and isBuddySpawnedMinionMacroUnit(action.Unit) then
+                remove = true
+            elseif idActionTypes[action.Type] then
+                remove = minionRecordIds[tonumber(action.ID)] == true
+                    or isBuddySpawnedMinionMacroUnit(action.Unit)
+            end
+        end
+        if remove then
+            removed += 1
+        else
+            table.insert(filtered, action)
+        end
+    end
+    for index = #actions, 1, -1 do actions[index] = nil end
+    for _, action in ipairs(filtered) do table.insert(actions, action) end
+    return removed
+end
+
 local function hydrateReplayPlacementMetadata(actions)
     if type(actions) ~= "table" then return end
     local placementByRecordId = {}
@@ -14776,6 +14818,10 @@ function MacroEngine:_startReplayRun(ctx, isAutoRepeat)
         return false, "Macro JSON trống hoặc không hợp lệ."
     end
     hydrateReplayPlacementMetadata(actions)
+    local removedBuddyMinionActions = filterBuddySpawnedMinionReplayActions(actions)
+    if #actions == 0 then
+        return false, "Macro chỉ còn Buddy Minion1/2/3 (đã lọc khi Play); không còn Action hợp lệ để chạy."
+    end
     if type(actions[1]) ~= "table" or actions[1].Type ~= "PlaceUnit" then
         return false, "FIFO yêu cầu Action đầu tiên là PlaceUnit; không thể bắt đầu Replay với file đã thay đổi."
     end
@@ -14821,8 +14867,8 @@ function MacroEngine:_startReplayRun(ctx, isAutoRepeat)
     if api then
         api.setMacroPlayUI(true, true)
         api.setMacroStatus(string.format(
-            "MACRO STARTED · %d ACTIONS · PLACE 2 attempts/action, scan failed placements again · THEN Upgrade > others",
-            #actions), true)
+            "MACRO STARTED · %d ACTIONS · Buddy Minion1/2/3 filtered (%d) · PLACE 2 attempts/action, rescan failures · THEN Upgrade > others",
+            #actions, removedBuddyMinionActions), true)
     end
 
     task.spawn(function()
@@ -15060,6 +15106,10 @@ function MacroEngine:StartPlay(isAutoRepeat, forcedContext)
     local okDecode, actions = pcall(function() return HttpService:JSONDecode(item.Content or "[]") end)
     if not okDecode or type(actions) ~= "table" or #actions == 0 then return false, "Macro JSON trống hoặc không hợp lệ." end
     hydrateReplayPlacementMetadata(actions)
+    local removedBuddyMinionActions = filterBuddySpawnedMinionReplayActions(actions)
+    if #actions == 0 then
+        return false, "Macro chỉ còn Buddy Minion1/2/3 (đã lọc khi Play); không còn Action hợp lệ để chạy."
+    end
     if type(actions[1]) ~= "table" or actions[1].Type ~= "PlaceUnit" then
         return false, "FIFO yêu cầu Action đầu tiên trong JSON là PlaceUnit để có thể thử ngay khi Replay bắt đầu."
     end
@@ -15172,7 +15222,7 @@ function MacroEngine:StartPlay(isAutoRepeat, forcedContext)
             api.setMacroStatus("WAITING FOR MATCH · Đang chờ trận bắt đầu để chạy Macro...", true)
         end
     end
-    return true, "Đã bật Macro Repeat. Macro sẽ bắt đầu ở trận kế tiếp, không chạy giữa trận hiện tại."
+    return true, "Đã bật Macro Repeat. Khi Play, Buddy Minion1/2/3 và các Upgrade/Sell gắn với chúng sẽ bị lọc; Buddy chính vẫn được giữ. Macro bắt đầu ở trận kế tiếp."
 end
 
 function MacroEngine:_finishReplayMatch(ctx, reason)
