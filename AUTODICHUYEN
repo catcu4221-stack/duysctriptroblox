@@ -11,7 +11,7 @@
       - Theme giao diện chuyển sang đỏ; Webhook gửi Macro JSON và Evade JSON.
       - Record, serializer, hooks, và cách lưu Macro giữ nguyên từ CFW.
       - Replay dùng FIFO theo thứ tự Action của JSON; trường Time chỉ là metadata,
-        không điều khiển lịch chạy. PlaceUnit đầu retry 10 giây; action sau thử 10 lần cách nhau 2 giây rồi xoay xuống cuối hàng đợi.
+        không điều khiển lịch chạy. PlaceUnit đầu retry 10 giây; action sau thử 10 lần cách nhau 1 giây rồi xoay xuống cuối hàng đợi.
 
     LƯU Ý:
       - Waypoint mode chỉ dùng enemy detection radius rồi MoveTo trực tiếp;
@@ -10338,11 +10338,7 @@ function MacroEngine:_queueAction(action, eventTime, reservedSeq)
         end
     end
     table.insert(self.Actions, insertAt, action)
-    -- PlaceUnit mang theo payload Remote lớn. Không JSONEncode toàn bộ Macro ngay
-    -- trong callback Remote của thao tác đặt Unit; worker ánh xạ ID bên dưới sẽ cập nhật
-    -- preview sau khi xác nhận Model. File cuối vẫn được encode đầy đủ trong _saveRecord.
-    if self.Recording and self._recordKey and api and api.setMacroRecordPreview
-        and action.Type ~= "PlaceUnit" then
+    if self.Recording and self._recordKey and api and api.setMacroRecordPreview then
         local cleanActions = {}
         for _, source in ipairs(self.Actions) do
             local clean = {}
@@ -11116,8 +11112,7 @@ end
 
 --[[
   _waitForUnitReady(model, deadline): chờ model có Owner, ID và Position đầy đủ.
-  Trả về (id, position) hoặc (nil, nil) nếu hết thời hạn; caller cho tối đa 10s
-  để tránh bỏ sót Unit khi server replicate chậm.
+  Trả về (id, position) hoặc (nil, nil) nếu hết thời hạn.
   Không quét lại Workspace — chỉ kiểm tra chính model đó.
 --]]
 function MacroEngine:_hasPendingPlaceMatch(model, pos)
@@ -11738,67 +11733,6 @@ local function isKnownSummonedCompanionName(name)
         or normalized:find("chicken", 1, true) ~= nil
 end
 
--- Một số Unit (ví dụ Buddy) tạo Model phụ trong Entities. Những Model này có thể
--- mang Owner giống Unit chính nên chỉ kiểm tra Owner là chưa đủ. Ưu tiên metadata
--- summon/clone nếu game expose; không theo dõi Level của Model phụ.
-local function hasSummonedModelMarker(model)
-    if not model then return false end
-    local markerNames = {
-        issummoned = true, summoned = true, issummon = true, summon = true,
-        iscompanion = true, companion = true, isclone = true, clone = true,
-        spawnedby = true, summonedby = true,
-    }
-    local function isMarker(key, value)
-        local normalized = string.lower(tostring(key or "")):gsub("[^%w]", "")
-        if not markerNames[normalized] then return false end
-        if type(value) == "boolean" then return value end
-        if type(value) == "number" then return value ~= 0 end
-        if type(value) == "string" then
-            local v = value:lower()
-            return v ~= "" and v ~= "false" and v ~= "0" and v ~= "none"
-        end
-        return value ~= nil
-    end
-    local ok, attrs = pcall(function() return model:GetAttributes() end)
-    if ok then
-        for key, value in pairs(attrs) do
-            if isMarker(key, value) then return true end
-        end
-    end
-    local descendantsOK, descendants = pcall(function() return model:GetDescendants() end)
-    if descendantsOK then
-        for _, node in ipairs(descendants) do
-            local valueOK, value = pcall(function()
-                return node:IsA("ValueBase") and node.Value or nil
-            end)
-            if valueOK and isMarker(node.Name, value) then return true end
-            local nodeAttrsOK, nodeAttrs = pcall(function() return node:GetAttributes() end)
-            if nodeAttrsOK then
-                for key, attrValue in pairs(nodeAttrs) do
-                    if isMarker(key, attrValue) then return true end
-                end
-            end
-        end
-    end
-    return false
-end
-
-local function isNearbyDuplicateBuddy(self, model, pos)
-    local name = string.lower(tostring(model and model.Name or ""))
-    if not name:find("buddy", 1, true) or not pos then return false end
-    -- A genuine placement has a matching pending PlaceUnit request. A Buddy Model
-    -- with no request that appears beside an already tracked Buddy is treated as
-    -- a summoned copy, not a second player placement.
-    if self:_hasPendingPlaceMatch(model, pos) then return false end
-    for trackedModel, info in pairs(self._trackedUnits or {}) do
-        if trackedModel ~= model and info and string.lower(tostring(info.name or "")):find("buddy", 1, true)
-            and info.pos and (info.pos - pos).Magnitude <= 8 then
-            return true
-        end
-    end
-    return false
-end
-
 --[[
   _onEntityAdded(model): callback khi Entities.ChildAdded.
   Chạy trong task.spawn để không block ChildAdded.
@@ -11821,14 +11755,14 @@ function MacroEngine:_onEntityAdded(model)
         -- Owner có thể replicate muộn. Chỉ Tower (unit_*) mới đáng chờ; địch bỏ qua ngay để không tốn CPU.
         -- (V2.22 bỏ qua vĩnh viễn Tower có Owner đến muộn -> mất PlaceUnit đầu trận ở chế độ OBSERVER.)
         if tostring(model.Name):sub(1, 5) ~= "unit_" then return end
-        local ownerDeadline = os.clock() + 10
+        local ownerDeadline = os.clock() + 6
         while os.clock() < ownerDeadline
             and (self.Recording or closingPlaceDrain) and not self._savingRecord and model.Parent do
             if isMine() then break end
             task.wait(0.1)
         end
         if not ((self.Recording or closingPlaceDrain) and not self._savingRecord and model.Parent and isMine()) then
-            self:_diag("OBSERVER", tostring(model.Name) .. " xuất hiện nhưng không xác định được Owner trong 10s; bỏ qua (có thể là Tower của người khác).")
+            self:_diag("OBSERVER", tostring(model.Name) .. " xuất hiện nhưng không xác định được Owner trong 6s; bỏ qua (có thể là Tower của người khác).")
             return
         end
     end
@@ -11838,8 +11772,8 @@ function MacroEngine:_onEntityAdded(model)
     -- Không dùng tổng Hook hit từ thao tác trước để khóa Observer cho các Place sau.
     local detectSeq = (not hadPending) and self:_reserveEventSeq() or nil
 
-    -- Chờ dữ liệu Owner, ID, Position trong tối đa 10 giây chỉ cho candidate hợp lệ.
-    local id, pos = self:_waitForUnitReady(model, os.clock() + 10)
+    -- Chờ dữ liệu Owner, ID, Position trong tối đa 5 giây chỉ cho candidate hợp lệ.
+    local id, pos = self:_waitForUnitReady(model, os.clock() + 5)
 
     if (not self.Recording and not closingPlaceDrain) or self._savingRecord then return end  -- stop trong lúc chờ
     if not model or not model.Parent then
@@ -11848,27 +11782,16 @@ function MacroEngine:_onEntityAdded(model)
     end
 
     if id and pos then
-        local hasOwnPlaceRequest = self:_hasPendingPlaceMatch(model, pos)
-        local summonMarked = hasSummonedModelMarker(model) and not hasOwnPlaceRequest
-        local knownSummonWithoutPlace = isKnownSummonedCompanionName(model.Name) and not hasOwnPlaceRequest
-        local buddyDuplicate = isNearbyDuplicateBuddy(self, model, pos)
-        if summonMarked or knownSummonWithoutPlace or buddyDuplicate then
-            local reason = summonMarked and "có metadata Summon/Clone"
-                or (knownSummonWithoutPlace and "Bunny/Chicken không có Place request riêng"
-                or "Buddy phụ gần Unit chính, không có Place request riêng")
-            self:_diag("OBSERVER", "Bỏ qua Model phụ " .. tostring(model.Name) .. " ID " .. tostring(id)
-                .. ": " .. reason .. "; không đăng ký Level watcher.")
-            return
-        end
         self:_registerTrackedUnit(model, id, pos, detectClock)
         -- Owner/ID có thể chỉ xuất hiện sau khi Hook đã nhận request; kiểm tra lại ở thời điểm
         -- đã có đủ dữ liệu để tránh tạo Place fallback trùng với request vừa replicate.
         local matchedHookPlace = self:_hasPendingPlaceMatch(model, pos)
         local observerCandidate = detectSeq ~= nil and not matchedHookPlace
-        -- Model summon đã được lọc trước khi đăng ký Level watcher; giữ Hybrid fallback
-        -- cho Tower thật nếu Place Hook bỏ sót một request riêng lẻ.
+        -- Loai Bunny/Chicken summon da biet; giu Hybrid fallback cho Model Tower that
+        -- neu Place Hook bo sot mot request rieng le.
         local knownSummon = isKnownSummonedCompanionName(model.Name)
-        -- Giữ cơ chế Hybrid: nếu Hook bỏ sót Tower thật, Observer vẫn fallback theo Model đó.
+        -- Giu co che Hybrid: neu Hook bo sot mot Tower that, Observer van co the
+        -- fallback cho rieng Model do; chi loai Bunny/Chicken companion da biet.
         local observerRecord = observerCandidate and not knownSummon
         if observerCandidate and knownSummon then
             self:_diag("OBSERVER", "Bo qua Model ID " .. tostring(id) .. " (" .. tostring(model.Name)
@@ -12515,12 +12438,12 @@ function MacroEngine:_saveRecord(reason)
     self._recordState = "SAVING"
     self._recordClosing = true -- khóa Hook mới; các Hook đã vào trước đó được phép hoàn tất
     if api then api.setMacroStatus("SAVING · Đang chốt các Event và ghi JSON...", false) end
-    local hookDeadline = os.clock() + 14
+    local hookDeadline = os.clock() + 8
     while (tonumber(self._inFlightHooks) or 0) > 0 and os.clock() < hookDeadline do
         task.wait(0.05)
     end
     -- Giữ Observer và ID cache hoạt động trong lúc Place worker hoàn tất ánh xạ.
-    local deadline = os.clock() + 14
+    local deadline = os.clock() + 8
     while (self._pendingPlacements > 0 or self._pendingSellChecks > 0
         or (tonumber(self._pendingUpgradeChecks) or 0) > 0) and os.clock() < deadline do
         task.wait(0.1)
@@ -13119,42 +13042,21 @@ function MacroEngine:_recordRemote(remote, args, eventTime, response, eventSeq, 
             return
         end
 
-        -- Encode params đúng một lần rồi tái sử dụng trong RemoteArgs[2]. Trước đây
-        -- cùng một bảng lớn bị traverse/encode hai lần ngay trên luồng Remote PlaceUnit.
         local encodedPlacementParams = encodeMacroValue(params)
         local rawRemoteValues = {}
-        local encodedRemoteValues = {}
-        local payloadComplete = not macroPayloadHasUnsupported(encodedPlacementParams)
         for i = 1, args.n do
-            -- Giữ nguyên nil slot và đủ arity của Remote gốc để Replay unpack chính xác.
-            local rawValue = args[i] == nil and { __macroType = "Nil" } or args[i]
-            rawRemoteValues[i] = rawValue
-            if i == 2 then
-                encodedRemoteValues[i] = encodedPlacementParams
-            else
-                local encodedValue = encodeMacroValue(rawValue)
-                encodedRemoteValues[i] = encodedValue
-                if payloadComplete and macroPayloadHasUnsupported(encodedValue) then
-                    payloadComplete = false
-                end
-            end
+            -- Preserve nil argument slots so table.unpack(..., 1, N) restores the exact arity.
+            rawRemoteValues[i] = args[i] == nil and { __macroType = "Nil" } or args[i]
         end
+        local encodedRemoteValues = encodeMacroValue(rawRemoteValues)
         local encodedRemoteArgs = { N = args.n, Values = encodedRemoteValues }
+        local payloadComplete = not macroPayloadHasUnsupported(encodedPlacementParams)
+            and not macroPayloadHasUnsupported(encodedRemoteArgs)
         local isBanana = isBananaMacroUnit(unitId)
         local pathIndex = macroPayloadFindField(params, "PathIndex")
         local distanceAlongPath = macroPayloadFindField(params, "DistanceAlongPath")
-        -- Remote args 1/2 đã là Unit name và params; chỉ tìm ở args bổ sung
-        -- nếu Remote thực sự có thêm tham số, tránh quét lại toàn bộ params lần thứ hai.
-        if pathIndex == nil or distanceAlongPath == nil then
-            for i = 3, args.n do
-                local extra = rawRemoteValues[i]
-                if pathIndex == nil then pathIndex = macroPayloadFindField(extra, "PathIndex") end
-                if distanceAlongPath == nil then
-                    distanceAlongPath = macroPayloadFindField(extra, "DistanceAlongPath")
-                end
-                if pathIndex ~= nil and distanceAlongPath ~= nil then break end
-            end
-        end
+        if pathIndex == nil then pathIndex = macroPayloadFindField(rawRemoteValues, "PathIndex") end
+        if distanceAlongPath == nil then distanceAlongPath = macroPayloadFindField(rawRemoteValues, "DistanceAlongPath") end
         local pathMetadataCaptured = pathIndex ~= nil and distanceAlongPath ~= nil
         local action = self:_queueAction({
             Valid = params.Valid ~= false,
@@ -13185,7 +13087,7 @@ function MacroEngine:_recordRemote(remote, args, eventTime, response, eventSeq, 
         task.spawn(function()
             local resolvedId = nil
             local ok, err = pcall(function()
-                local deadline = os.clock() + 12
+                local deadline = os.clock() + 6
                 while os.clock() < deadline and self._recordKey == recordKey and not action._idResolved do
                     local excluded = {}
                     for id in pairs(self._preExistingIds or {}) do excluded[id] = true end
@@ -13259,7 +13161,7 @@ function MacroEngine:_recordRemote(remote, args, eventTime, response, eventSeq, 
                     if previewOK then pcall(api.setMacroRecordPreview, self._recordKey, previewJSON, #self.Actions) end
                 end
                 if api then
-                    api.setMacroStatus("Không ánh xạ được ID cho " .. tostring(unitId) .. " sau 12s chờ Model/ID"
+                    api.setMacroStatus("Không ánh xạ được ID cho " .. tostring(unitId)
                         .. (err and (": " .. tostring(err)) or "; PlaceUnit bị đánh dấu Valid=false."), false)
                 end
             end
