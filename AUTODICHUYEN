@@ -14741,11 +14741,13 @@ function MacroEngine:_runAction(action, token, ctx)
 end
 
 -- Chi loc bo Buddy Minion phu khi Play Macro; Buddy chinh va action cua Buddy duoc giu nguyen.
--- Nhan dien dung Minion1/2/3 (chap nhan Minion_1 / Minion 1), khong loc rong theo chuoi "minion".
+-- Nhan dien Minion1/2/3 va ten model thuc te unit_minion1/2/3.
+-- Chuan hoa chuoi truoc khi so khop de chap nhan dau cach, gach duoi va gach ngang.
 local function isBuddySpawnedMinionMacroUnit(unitName)
     if type(unitName) ~= "string" then return false end
     local normalized = string.lower(unitName):gsub("[%s_%-]", "")
     return normalized == "minion1" or normalized == "minion2" or normalized == "minion3"
+        or normalized == "unitminion1" or normalized == "unitminion2" or normalized == "unitminion3"
 end
 
 local function filterBuddySpawnedMinionReplayActions(actions)
