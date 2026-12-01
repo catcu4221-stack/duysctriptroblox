@@ -5203,6 +5203,12 @@ local WaypointRuntime = {
     LastMoveTargetIndex = nil,
     LastMoveProgressPosition = nil,
     LastMoveProgressAt = 0,
+    -- Auto Around recovery: nếu đứng yên >0.7s thì bật tạm Noclip + Fly,
+    -- bỏ qua waypoint đang bị kẹt và đi tới waypoint kế tiếp.
+    AroundRecoveryActive = false,
+    AroundRecoveryTargetIndex = nil,
+    AroundRecoveryOwnNoclip = false,
+    AroundRecoveryOwnFly = false,
 }
 
 local function getStoredEvadePoints()
@@ -5284,6 +5290,10 @@ local function startWaypointMode(forceContinuous)
     WaypointRuntime.LastMoveTargetIndex = nil
     WaypointRuntime.LastMoveProgressPosition = nil
     WaypointRuntime.LastMoveProgressAt = 0
+    WaypointRuntime.AroundRecoveryActive = false
+    WaypointRuntime.AroundRecoveryTargetIndex = nil
+    WaypointRuntime.AroundRecoveryOwnNoclip = false
+    WaypointRuntime.AroundRecoveryOwnFly = false
 
     local firstMovePoint = PlayerController:GetWaypointMovePosition(points[nearestIndex])
     local firstDistance = PlayerController:GetFly() and
@@ -5320,6 +5330,12 @@ local function startWaypointMode(forceContinuous)
 end
 
 local function stopAllEvadeModes()
+    if WaypointRuntime.AroundRecoveryOwnFly then pcall(function() PlayerController:SetFly(false) end) end
+    if WaypointRuntime.AroundRecoveryOwnNoclip then pcall(function() PlayerController:SetNoclip(false) end) end
+    WaypointRuntime.AroundRecoveryActive = false
+    WaypointRuntime.AroundRecoveryTargetIndex = nil
+    WaypointRuntime.AroundRecoveryOwnFly = false
+    WaypointRuntime.AroundRecoveryOwnNoclip = false
     haltWaypointMovement()
     WaypointRuntime.Enabled = false
     WaypointRuntime.AutoEvadeEnabled = false
@@ -5346,6 +5362,12 @@ local function switchToOriginalSmartEvade(reason)
     if not WaypointRuntime.AutoEvadeEnabled or not WaypointRuntime.Enabled then return false end
     -- OVERWAVE: giữ Waypoint đến hết trận, không chuyển Smart Evade dù Wave bao nhiêu.
     if WaypointRuntime.OverWave == true then return false end
+    if WaypointRuntime.AroundRecoveryOwnFly then pcall(function() PlayerController:SetFly(false) end) end
+    if WaypointRuntime.AroundRecoveryOwnNoclip then pcall(function() PlayerController:SetNoclip(false) end) end
+    WaypointRuntime.AroundRecoveryActive = false
+    WaypointRuntime.AroundRecoveryTargetIndex = nil
+    WaypointRuntime.AroundRecoveryOwnFly = false
+    WaypointRuntime.AroundRecoveryOwnNoclip = false
     haltWaypointMovement()
     WaypointRuntime.Enabled = false
     WaypointRuntime.AutoSwitchedToOriginal = true
@@ -5414,8 +5436,52 @@ local function updateWaypointMovement(humanoid, root, enemies)
             or state == Enum.HumanoidStateType.FallingDown
         local landedAfterJump = WaypointRuntime.LastMoveWasAirborne == true and not airborne
         WaypointRuntime.LastMoveWasAirborne = airborne
+        local aroundRecoveryEnabled = WaypointRuntime.AutoAround == true and not WaypointRuntime.AroundRecoveryActive
+        local aroundStalled = aroundRecoveryEnabled and progressElapsed >= 0.7
+            and progressDistance < 0.45 and targetDistance > arrivalThreshold
         local stalled = progressElapsed >= 1.15 and progressDistance < 0.45 and targetDistance > arrivalThreshold
         local targetChanged = WaypointRuntime.LastMoveTargetIndex ~= targetIndex
+
+        -- Auto Around: nếu nhân vật gần như đứng yên 0.7 giây, bật tạm Noclip + Fly,
+        -- bỏ waypoint đang mắc tường và điều hướng tới điểm kế tiếp.
+        if aroundStalled then
+            local nextIndex = (targetIndex % #WaypointRuntime.Points) + 1
+            WaypointRuntime.AroundRecoveryActive = true
+            WaypointRuntime.AroundRecoveryTargetIndex = nextIndex
+            WaypointRuntime.AroundRecoveryOwnNoclip = not PlayerController:GetNoclip()
+            WaypointRuntime.AroundRecoveryOwnFly = not PlayerController:GetFly()
+            if WaypointRuntime.AroundRecoveryOwnNoclip then
+                pcall(function() PlayerController:SetNoclip(true) end)
+            end
+            if WaypointRuntime.AroundRecoveryOwnFly then
+                local flyOK = false
+                pcall(function() flyOK = PlayerController:SetFly(true) == true end)
+                if not flyOK then
+                    WaypointRuntime.AroundRecoveryActive = false
+                    WaypointRuntime.AroundRecoveryTargetIndex = nil
+                    if WaypointRuntime.AroundRecoveryOwnNoclip then
+                        pcall(function() PlayerController:SetNoclip(false) end)
+                    end
+                    WaypointRuntime.AroundRecoveryOwnNoclip = false
+                    WaypointRuntime.AroundRecoveryOwnFly = false
+                end
+            end
+            if WaypointRuntime.AroundRecoveryActive then
+                targetIndex = nextIndex
+                target = WaypointRuntime.Points[targetIndex]
+                movementTarget = PlayerController:GetWaypointMovePosition(target)
+                targetDistance = (Vector3.new(root.Position.X - movementTarget.X, 0, root.Position.Z - movementTarget.Z)).Magnitude
+                WaypointRuntime.TargetIndex = targetIndex
+                WaypointRuntime.LastMoveTargetIndex = targetIndex
+                WaypointRuntime.LastMoveRefreshAt = watchdogNow
+                WaypointRuntime.LastMoveProgressPosition = root.Position
+                WaypointRuntime.LastMoveProgressAt = watchdogNow
+                AppState.WaypointMoveExpected = true
+                AppState.WaypointGoalPosition = movementTarget
+                pcall(function() humanoid:MoveTo(movementTarget) end)
+                setEvadeStatus("Auto Around: kẹt tường · bật Noclip + Fly · đi Point " .. tostring(nextIndex), Color3.fromRGB(255, 190, 90))
+            end
+        end
         -- Refresh định kỳ ngắn để MoveTo không bị mất sau cú nhảy/va chạm.
         local refreshDue = watchdogNow - (WaypointRuntime.LastMoveRefreshAt or 0) >= 0.65
         if targetChanged or stalled or refreshDue or landedAfterJump then
@@ -5437,6 +5503,18 @@ local function updateWaypointMovement(humanoid, root, enemies)
         if targetDistance <= arrivalThreshold then
             WaypointRuntime.CurrentIndex = targetIndex
             WaypointRuntime.PausedTargetIndex = nil
+
+            if WaypointRuntime.AroundRecoveryActive
+                and WaypointRuntime.AroundRecoveryTargetIndex == targetIndex then
+                if WaypointRuntime.AroundRecoveryOwnFly then pcall(function() PlayerController:SetFly(false) end) end
+                if WaypointRuntime.AroundRecoveryOwnNoclip then pcall(function() PlayerController:SetNoclip(false) end) end
+                WaypointRuntime.AroundRecoveryActive = false
+                WaypointRuntime.AroundRecoveryTargetIndex = nil
+                WaypointRuntime.AroundRecoveryOwnFly = false
+                WaypointRuntime.AroundRecoveryOwnNoclip = false
+                -- Recalculate normal waypoint destination after temporary Fly is disabled.
+                setEvadeStatus("Đã thoát kẹt tại Point " .. tostring(targetIndex) .. " · tắt Noclip + Fly", Color3.fromRGB(100, 255, 140))
+            end
 
             if continuous then
                 local nextIndex = (targetIndex % #WaypointRuntime.Points) + 1
