@@ -11,8 +11,9 @@
       - Theme giao diện chuyển sang đỏ; Webhook gửi Macro JSON và Evade JSON.
       - Record, serializer, hooks, và cách lưu Macro giữ nguyên từ CFW.
       - Khi Save Record, toàn bộ PlaceUnit được gom lên đầu JSON và sắp theo Order.
-      - Replay đặt đủ tất cả PlaceUnit trước: mỗi lượt thử tối đa 15 lần, lỗi thì xoay vòng
-        qua các Unit còn lại rồi thử tiếp; chỉ khi đặt đủ mới chạy UpgradeUnit và Action khác.
+      - Replay đặt đủ tất cả PlaceUnit trước: mỗi Unit thử 1 lần chính + 1 lần retry,
+        lỗi thì chuyển sang Unit kế tiếp; hết danh sách sẽ quét lại các Unit lỗi đến khi
+        tất cả thành công, sau đó mới chạy UpgradeUnit và Action khác.
         Các Action không phải PlaceUnit thử tối đa 3 lần mỗi lượt, cách nhau 1 giây.
 
     LƯU Ý:
@@ -5035,7 +5036,13 @@ local function resolveManualInputActive(humanoid, now, previouslyActive)
                 ownCommand = true
             end
         end
-        if not ownCommand and humanoid.MoveDirection.Magnitude > 0.3 then
+        local state = humanoid:GetState()
+        local airborne = state == Enum.HumanoidStateType.Jumping
+            or state == Enum.HumanoidStateType.Freefall
+            or state == Enum.HumanoidStateType.FallingDown
+        -- Khi đang nhảy/rơi, MoveDirection có thể đổi hoặc mất tạm thời.
+        -- Không dùng tín hiệu dự phòng này để kết luận người chơi đã giành quyền điều khiển.
+        if not ownCommand and not airborne and humanoid.MoveDirection.Magnitude > 0.3 then
             manualFallbackStreak += 1
             if manualFallbackStreak >= 3 then
                 strength = 1
@@ -5398,11 +5405,20 @@ local function updateWaypointMovement(humanoid, root, enemies)
         local watchdogNow = tick()
         local progressPosition = WaypointRuntime.LastMoveProgressPosition
         local progressElapsed = watchdogNow - (WaypointRuntime.LastMoveProgressAt or 0)
-        local progressDistance = progressPosition and (root.Position - progressPosition).Magnitude or math.huge
+        local progressDistance = progressPosition and Vector3.new(
+            root.Position.X - progressPosition.X, 0, root.Position.Z - progressPosition.Z
+        ).Magnitude or math.huge
+        local state = humanoid:GetState()
+        local airborne = state == Enum.HumanoidStateType.Jumping
+            or state == Enum.HumanoidStateType.Freefall
+            or state == Enum.HumanoidStateType.FallingDown
+        local landedAfterJump = WaypointRuntime.LastMoveWasAirborne == true and not airborne
+        WaypointRuntime.LastMoveWasAirborne = airborne
         local stalled = progressElapsed >= 1.15 and progressDistance < 0.45 and targetDistance > arrivalThreshold
         local targetChanged = WaypointRuntime.LastMoveTargetIndex ~= targetIndex
-        local refreshDue = watchdogNow - (WaypointRuntime.LastMoveRefreshAt or 0) >= 1.0
-        if targetChanged or stalled or refreshDue then
+        -- Refresh định kỳ ngắn để MoveTo không bị mất sau cú nhảy/va chạm.
+        local refreshDue = watchdogNow - (WaypointRuntime.LastMoveRefreshAt or 0) >= 0.65
+        if targetChanged or stalled or refreshDue or landedAfterJump then
             WaypointRuntime.LastMoveTargetIndex = targetIndex
             WaypointRuntime.LastMoveRefreshAt = watchdogNow
             WaypointRuntime.LastMoveProgressPosition = root.Position
@@ -7700,7 +7716,7 @@ do
         end)
 
         makeLabel(macroScroll,
-            "PLACE FIRST: gom PlaceUnit lên đầu, thử 15 lần/lượt đến khi đặt đủ tất cả Unit; sau đó Upgrade > Action khác (3 lần/lượt)",
+            "PLACE FIRST: gom PlaceUnit lên đầu, mỗi Unit thử 2 lần rồi quét lại Unit lỗi đến khi đặt đủ; sau đó Upgrade > Action khác (3 lần/lượt)",
             UDim2.new(0, 6, 0, 289), UDim2.new(1, -12, 0, 28), {
                 TextSize = 9, Color = C.YELLOW, Wrapped = true,
             })
@@ -14805,7 +14821,7 @@ function MacroEngine:_startReplayRun(ctx, isAutoRepeat)
     if api then
         api.setMacroPlayUI(true, true)
         api.setMacroStatus(string.format(
-            "MACRO STARTED · %d ACTIONS · PLACE 15 attempts / 1s until all placed · THEN Upgrade > others",
+            "MACRO STARTED · %d ACTIONS · PLACE 2 attempts/action, scan failed placements again · THEN Upgrade > others",
             #actions), true)
     end
 
@@ -14869,9 +14885,9 @@ function MacroEngine:_startReplayRun(ctx, isAutoRepeat)
                 break
             end
 
-            -- Phase 1: xử lý HẾT PlaceUnit trước. Mỗi Unit được thử tối đa 15 lần trong một lượt;
-            -- nếu vẫn lỗi thì đưa xuống cuối hàng đợi, các Unit còn lại được thử trước.
-            -- Cứ xoay vòng như vậy cho đến khi tất cả PlaceUnit thành công; Upgrade/Sell chưa chạy.
+            -- Phase 1: quét hết PlaceUnit theo thứ tự. Mỗi Unit chỉ thử 2 lần (lần đầu + 1 retry);
+            -- nếu vẫn lỗi thì đưa sang lượt quét kế tiếp, không thử dồn nhiều lần trên một Unit.
+            -- Lặp lại các lượt quét cho đến khi mọi PlaceUnit thành công; Upgrade/Sell chưa chạy.
             -- Phase 2: chỉ khi không còn PlaceUnit chờ mới chạy UpgradeUnit rồi Action khác.
             local hasPendingPlace = false
             for _, queued in ipairs(pendingQueue) do
@@ -14889,10 +14905,13 @@ function MacroEngine:_startReplayRun(ctx, isAutoRepeat)
                     if kind == "UpgradeUnit" then return 1 end
                     return 2
                 end
-                local ca, cb = tonumber(a.RetryCycle) or 0, tonumber(b.RetryCycle) or 0
-                if ca ~= cb then return ca < cb end
+                -- Khi còn PlaceUnit, ưu tiên tuyệt đối PlaceUnit trước mọi action khác.
+                -- Trong nhóm PlaceUnit, RetryCycle=0 chạy hết lượt đầu; RetryCycle=1
+                -- là lượt quét lại các unit còn lỗi sau khi đã đi hết danh sách.
                 local pa, pb = priority(a), priority(b)
                 if pa ~= pb then return pa < pb end
+                local ca, cb = tonumber(a.RetryCycle) or 0, tonumber(b.RetryCycle) or 0
+                if ca ~= cb then return ca < cb end
                 if tostring(a.Action and a.Action.Type or "") == "PlaceUnit"
                     and tostring(b.Action and b.Action.Type or "") == "PlaceUnit" then
                     local oa = tonumber(a.Action.Order) or tonumber(a.Index) or math.huge
@@ -14915,7 +14934,9 @@ function MacroEngine:_startReplayRun(ctx, isAutoRepeat)
             local actionStart = os.clock()
             local attemptNumber = 0
             local isPlacementAction = tostring(action.Type or "") == "PlaceUnit"
-            local maxAttempts = isPlacementAction and 15 or 3
+            -- PlaceUnit: 1 lần chính + đúng 1 lần thử lại rồi chuyển sang unit kế tiếp.
+            -- Các PlaceUnit lỗi được gom thành lượt quét tiếp theo; không chặn cả danh sách.
+            local maxAttempts = isPlacementAction and 2 or 3
             while self.Playing and token == self._playToken
                 and runGeneration == self._replayRunGeneration do
                 if isMacroContextEnded(ctx) then break end
@@ -14978,11 +14999,9 @@ function MacroEngine:_startReplayRun(ctx, isAutoRepeat)
                 }
                 lastFailureByIndex[index] = failure
                 refreshReplayFailureList()
-                local nextCycle = 0
-                for _, queued in ipairs(pendingQueue) do
-                    nextCycle = math.max(nextCycle, tonumber(queued.RetryCycle) or 0)
-                end
-                entry.RetryCycle = nextCycle + 1
+                -- Tăng chu kỳ riêng cho Action này. Nhờ vậy mọi Unit lỗi ở lượt 1
+                -- đều nằm cùng lượt quét 2, thay vì Unit lỗi đầu bị retry trước Unit sau.
+                entry.RetryCycle = (tonumber(entry.RetryCycle) or 0) + 1
                 table.insert(pendingQueue, entry)
                 warn(string.format(
                     "[DUY MACRO] Action %d (%s) failed %d times; moved to queue tail: %s",
@@ -15015,7 +15034,7 @@ function MacroEngine:_startReplayRun(ctx, isAutoRepeat)
             end
         end
     end)
-    return true, "Macro đã bắt đầu: tất cả PlaceUnit được thử tối đa 15 lần/lượt, xoay vòng đến khi đặt đủ toàn bộ Unit; sau đó mới chạy UpgradeUnit và các Action khác (mỗi Action khác tối đa 3 lần/lượt)."
+    return true, "Macro đã bắt đầu: mỗi PlaceUnit thử tối đa 2 lần rồi chuyển sang unit kế tiếp; hết danh sách sẽ quét lại các PlaceUnit còn lỗi cho đến khi tất cả đặt thành công, sau đó mới chạy UpgradeUnit và Action khác (mỗi Action khác tối đa 3 lần/lượt)."
 end
 
 function MacroEngine:StartPlay(isAutoRepeat, forcedContext)
