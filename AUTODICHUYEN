@@ -11,7 +11,7 @@
       - Theme giao diện chuyển sang đỏ; Webhook gửi Macro JSON và Evade JSON.
       - Record, serializer, hooks, và cách lưu Macro giữ nguyên từ CFW.
       - Replay dùng FIFO theo thứ tự Action của JSON; trường Time chỉ là metadata,
-        không điều khiển lịch chạy. PlaceUnit đầu retry 20 giây; action sau retry 2 giây.
+        không điều khiển lịch chạy. PlaceUnit đầu retry 10 giây; action sau thử 10 lần cách nhau 2 giây rồi xoay xuống cuối hàng đợi.
 
     LƯU Ý:
       - Waypoint mode chỉ dùng enemy detection radius rồi MoveTo trực tiếp;
@@ -5181,6 +5181,7 @@ local WaypointRuntime = {
     WaveThreshold = 0, -- 0 = không tự chuyển theo Wave
     OverWave = false, -- true = ở mãi chế độ Waypoint, bỏ qua ngưỡng Wave (kể cả Wave > 50)
     AutoAround = false, -- true = chạy liên tục giữa các Point, không chờ phát hiện quái
+    MatchLoopContinuous = false, -- tự chạy liên tục trong trận mới, không phụ thuộc Auto Around
     LastStartedMatch = 1,
 }
 
@@ -5217,7 +5218,7 @@ local function setEvadeStatus(message, color)
     end
 end
 
-local function startWaypointMode()
+local function startWaypointMode(forceContinuous)
     if destroyed then return false, "Script đã đóng." end
     local points = getStoredEvadePoints()
     if #points < 2 then
@@ -5241,7 +5242,17 @@ local function startWaypointMode()
     haltWaypointMovement()
 
     WaypointRuntime.Points = points
-    WaypointRuntime.CurrentIndex = 1
+    -- Mỗi lần bật Waypoint, bắt đầu tại điểm gần vị trí hiện tại nhất thay vì cố định Point 1.
+    local nearestIndex, nearestDistance = 1, math.huge
+    for index, point in ipairs(points) do
+        local distance = (root.Position - point).Magnitude
+        if distance < nearestDistance then
+            nearestDistance = distance
+            nearestIndex = index
+        end
+    end
+    WaypointRuntime.CurrentIndex = nearestIndex
+    WaypointRuntime.MatchLoopContinuous = forceContinuous == true
     WaypointRuntime.TargetIndex = nil
     WaypointRuntime.PausedTargetIndex = nil
     WaypointRuntime.ScanRadius = math.clamp(tonumber(WaypointRuntime.ScanRadius) or 60, 1, 1000)
@@ -5250,22 +5261,22 @@ local function startWaypointMode()
     WaypointRuntime.SmartEvadeMatchNumber = nil
     WaypointRuntime.ManualOverride = false
 
-    local firstMovePoint = PlayerController:GetWaypointMovePosition(points[1])
+    local firstMovePoint = PlayerController:GetWaypointMovePosition(points[nearestIndex])
     local firstDistance = PlayerController:GetFly() and
         (Vector3.new(root.Position.X - firstMovePoint.X, 0, root.Position.Z - firstMovePoint.Z)).Magnitude
         or (root.Position - firstMovePoint).Magnitude
     if firstDistance > 3 then
-        WaypointRuntime.TargetIndex = 1
+        WaypointRuntime.TargetIndex = nearestIndex
         WaypointRuntime.Moving = true
         AppState.WaypointMoveExpected = true
         AppState.WaypointGoalPosition = firstMovePoint
         humanoid:MoveTo(firstMovePoint)
-        setEvadeStatus("Waypoint: đang đi đến Point 1", Color3.fromRGB(255, 190, 90))
+        setEvadeStatus("Waypoint: đang đi đến Point " .. tostring(nearestIndex), Color3.fromRGB(255, 190, 90))
     else
         WaypointRuntime.Moving = false
         AppState.WaypointMoveExpected = false
         AppState.WaypointGoalPosition = nil
-        setEvadeStatus("Waypoint: đang chờ tại Point 1", Color3.fromRGB(100, 255, 140))
+        setEvadeStatus("Waypoint: đang chờ tại Point " .. tostring(nearestIndex), Color3.fromRGB(100, 255, 140))
     end
     return true, "Auto Evade Waypoint đã bật."
 end
@@ -5275,6 +5286,7 @@ local function stopAllEvadeModes()
     WaypointRuntime.Enabled = false
     WaypointRuntime.AutoEvadeEnabled = false
     WaypointRuntime.AutoSwitchedToOriginal = false
+    WaypointRuntime.MatchLoopContinuous = false
     WaypointRuntime.SmartEvadeMatchNumber = nil
     WaypointRuntime.PausedTargetIndex = nil
     WaypointRuntime.ManualOverride = false
@@ -5349,12 +5361,13 @@ local function updateWaypointMovement(humanoid, root, enemies)
         -- AUTO AROUND: chuyển thẳng sang điểm kế tiếp khi còn ở sát điểm hiện tại.
         -- Không phát MoveTo(root.Position), vì lệnh dừng này tạo ra nhịp khựng giữa các chặng.
         -- Ngưỡng lớn hơn một chút giúp lệnh MoveTo kế tiếp được phát trước khi nhân vật đứng khựng.
-        local arrivalThreshold = WaypointRuntime.AutoAround and 4.5 or 3
+        local continuous = WaypointRuntime.AutoAround or WaypointRuntime.MatchLoopContinuous
+        local arrivalThreshold = continuous and 4.5 or 3
         if targetDistance <= arrivalThreshold then
             WaypointRuntime.CurrentIndex = targetIndex
             WaypointRuntime.PausedTargetIndex = nil
 
-            if WaypointRuntime.AutoAround then
+            if continuous then
                 local nextIndex = (targetIndex % #WaypointRuntime.Points) + 1
                 local nextPoint = WaypointRuntime.Points[nextIndex]
                 local nextMovePoint = PlayerController:GetWaypointMovePosition(nextPoint)
@@ -5363,7 +5376,7 @@ local function updateWaypointMovement(humanoid, root, enemies)
                 AppState.WaypointMoveExpected = true
                 AppState.WaypointGoalPosition = nextMovePoint
                 humanoid:MoveTo(nextMovePoint)
-                setEvadeStatus("Auto Around: chạy liền mạch · Point " .. tostring(targetIndex)
+                setEvadeStatus("Waypoint liên tục · Point " .. tostring(targetIndex)
                     .. " → Point " .. tostring(nextIndex), Color3.fromRGB(255, 190, 90))
             else
                 WaypointRuntime.TargetIndex = nil
@@ -5403,7 +5416,8 @@ local function updateWaypointMovement(humanoid, root, enemies)
     end
 
     -- AUTO AROUND: bỏ qua điều kiện "phải có quái trong phạm vi"; tới Point nào là đi tiếp Point kế tiếp ngay.
-    if not enemyInRange and not WaypointRuntime.AutoAround then
+    local continuous = WaypointRuntime.AutoAround or WaypointRuntime.MatchLoopContinuous
+    if not enemyInRange and not continuous then
         setEvadeStatus("Waypoint: đang chờ tại Point " .. tostring(WaypointRuntime.CurrentIndex)
             .. " · phạm vi " .. tostring(radius) .. " studs", Color3.fromRGB(100, 255, 140))
         return true
@@ -5418,11 +5432,11 @@ local function updateWaypointMovement(humanoid, root, enemies)
     local movementPoint = PlayerController:GetWaypointMovePosition(nextPoint)
     AppState.WaypointGoalPosition = movementPoint
     humanoid:MoveTo(movementPoint) -- Fly chỉ thay Y lúc di chuyển; dữ liệu waypoint XYZ không đổi.
-    if enemyInRange or not WaypointRuntime.AutoAround then
+    if enemyInRange or not continuous then
         setEvadeStatus("Có địch trong " .. tostring(radius) .. " studs · đi Point " .. tostring(nextIndex),
             Color3.fromRGB(255, 190, 90))
     else
-        setEvadeStatus("Auto Around: đi liên tục · Point " .. tostring(nextIndex), Color3.fromRGB(255, 190, 90))
+        setEvadeStatus("Waypoint liên tục · Point " .. tostring(nextIndex), Color3.fromRGB(255, 190, 90))
     end
     return true
 end
@@ -6138,7 +6152,7 @@ Treost = {
     WaypointRuntime = {
         Enabled = false, AutoEvadeEnabled = false, AutoSwitchedToOriginal = false,
         Points = {}, CurrentIndex = 1, TargetIndex = nil, PausedTargetIndex = nil,
-        Moving = false, ManualOverride = false, ScanRadius = 60, WaveThreshold = 0, OverWave = false, AutoAround = false,
+        Moving = false, ManualOverride = false, ScanRadius = 60, WaveThreshold = 0, OverWave = false, AutoAround = false, MatchLoopContinuous = false,
     },
     setLabels = function() end,
     updateMemoryLabel = function() end,
@@ -7627,7 +7641,7 @@ do
         end)
 
         makeLabel(macroScroll,
-            "FIFO FIXED: PlaceUnit đầu thử ngay · retry 20s; Action sau cách nhau 2s · tối đa 10 retry",
+            "FIFO FIXED: PlaceUnit đầu thử lại mỗi 10s; Action khác thử 10 lần cách 2s rồi chuyển cuối hàng đợi đến khi thành công",
             UDim2.new(0, 6, 0, 289), UDim2.new(1, -12, 0, 28), {
                 TextSize = 9, Color = C.YELLOW, Wrapped = true,
             })
@@ -10868,10 +10882,15 @@ function MatchStatsTracker:Finish(ctx, reason)
     local endStamp = tonumber(ctx and ctx:GetAttribute("GameEndTime")) or 0
     local baseHP = tonumber(ctx and ctx:GetAttribute("BaseHP_1"))
     local result
-    if MatchScanner and (MatchScanner.Result == "WIN (VICTORY)" or MatchScanner.Result == "LOSS (DEFEAT)") then
-        result = MatchScanner.Result
-    elseif baseHP ~= nil then
-        result = baseHP > 0 and "WIN (VICTORY)" or "LOSS (DEFEAT)"
+    local reasonText = tostring(reason or "")
+    -- Kết quả gắn với đúng Context hiện tại phải được ưu tiên; tránh lấy Result cũ
+    -- của MatchScanner hoặc suy luận WIN chỉ vì BaseHP vẫn còn > 0.
+    if string.find(reasonText, "LOSS (DEFEAT)", 1, true) then
+        result = "LOSS (DEFEAT)"
+    elseif string.find(reasonText, "WIN (VICTORY)", 1, true) then
+        result = "WIN (VICTORY)"
+    elseif baseHP ~= nil and baseHP <= 0 then
+        result = "LOSS (DEFEAT)"
     else
         result = "UNKNOWN"
     end
@@ -10919,8 +10938,14 @@ function MatchStatsTracker:Tick()
     if not ctx then return end
     local endStamp = tonumber(ctx:GetAttribute("GameEndTime")) or 0
     local baseHP = tonumber(ctx:GetAttribute("BaseHP_1"))
-    if endStamp > 0 or (baseHP ~= nil and baseHP <= 0) or not ctx.Parent then
-        self:Finish(ctx, endStamp > 0 and "GameEndTime" or (not ctx.Parent and "Context removed" or "BaseHP_1"))
+    if endStamp > 0 then
+        -- Cho MatchScanner một khoảng ngắn để đọc Victory/Defeat trước khi chốt báo cáo.
+        current.PendingFinishAt = current.PendingFinishAt or (os.clock() + 1.5)
+        if os.clock() >= current.PendingFinishAt then
+            self:Finish(ctx, "GameEndTime")
+        end
+    elseif (baseHP ~= nil and baseHP <= 0) or not ctx.Parent then
+        self:Finish(ctx, not ctx.Parent and "Context removed" or "BaseHP_1")
     end
 end
 
@@ -14651,15 +14676,36 @@ function MacroEngine:_startReplayRun(ctx, isAutoRepeat)
     if api then
         api.setMacroPlayUI(true, true)
         api.setMacroStatus(string.format(
-            "MACRO STARTED · %d ACTIONS · FIRST PLACE every 20s until confirmed · NEXT ACTIONS FIFO every 2s / max 10 retries",
+            "MACRO STARTED · %d ACTIONS · FIRST PLACE every 10s until confirmed · OTHER ACTIONS 10 attempts / 2s then rotate",
             #actions), true)
     end
 
     task.spawn(function()
         local attempted = 0
-        local failedCount = 0
         local completedCount = 0
-        local blockedOnAction = false
+        local skippedCount = 0
+        local lastFailureByIndex = {}
+        local safetySkipRecords = {}
+        local pendingQueue = {}
+        for index, action in ipairs(actions) do
+            if preflightSkipActions[index] then
+                skippedCount += 1
+                local safetyRecord = {
+                    Index = index, Type = tostring(action.Type),
+                    Sequence = tonumber(action.Sequence) or index,
+                    Reason = preflightSkipActions[index], SkippedBeforeReplay = true,
+                }
+                table.insert(safetySkipRecords, safetyRecord)
+                table.insert(self._replayFailedActions, safetyRecord)
+                if api then
+                    api.setMacroStatus(string.format(
+                        "SAFETY SKIP · Action %d/%d · %s",
+                        index, #actions, tostring(preflightSkipActions[index])), false)
+                end
+            else
+                table.insert(pendingQueue, { Index = index, Action = action })
+            end
+        end
 
         local function waitReplayDelay(seconds)
             local deadline = os.clock() + seconds
@@ -14676,51 +14722,43 @@ function MacroEngine:_startReplayRun(ctx, isAutoRepeat)
                 and not isMacroContextEnded(ctx)
         end
 
-        for index, action in ipairs(actions) do
-            if not self.Playing or token ~= self._playToken
-                or runGeneration ~= self._replayRunGeneration then break end
+        local function refreshReplayFailureList()
+            self._replayFailedActions = {}
+            for _, item in ipairs(safetySkipRecords) do
+                table.insert(self._replayFailedActions, item)
+            end
+            for _, item in pairs(lastFailureByIndex) do
+                table.insert(self._replayFailedActions, item)
+            end
+        end
+
+        local firstActionProcessed = false
+        while #pendingQueue > 0 and self.Playing and token == self._playToken
+            and runGeneration == self._replayRunGeneration do
             if isMacroContextEnded(ctx) then
                 self:_finishReplayMatch(ctx, "Trận kết thúc trong lúc Replay")
                 break
             end
 
-            -- Every action after the first slot is separated by a real 2-second interval.
-            if index > 1 then
-                if not waitReplayDelay(2) then
-                    if self.Playing and token == self._playToken and isMacroContextEnded(ctx) then
-                        self:_finishReplayMatch(ctx, "Trận kết thúc trước Action " .. tostring(index))
-                    end
-                    break
-                end
-            end
-
-            local skipReason = preflightSkipActions[index]
-            if skipReason then
-                attempted += 1
-                failedCount += 1
-                table.insert(self._replayFailedActions, {
-                    Index = index, Type = tostring(action.Type),
-                    Sequence = tonumber(action.Sequence) or index,
-                    Reason = skipReason, SkippedBeforeReplay = true,
-                })
-                if api then
-                    api.setMacroStatus(string.format(
-                        "SKIPPED ACTION %d/%d · %s · FIFO continues",
-                        index, #actions, skipReason), false)
-                end
-                continue
-            end
-
+            local entry = table.remove(pendingQueue, 1)
+            local index, action = entry.Index, entry.Action
             local isFirstPlacement = firstPlaceIndex ~= nil and index == firstPlaceIndex
-            local retryCount = 0
+            if firstActionProcessed and not waitReplayDelay(2) then
+                if self.Playing and token == self._playToken and isMacroContextEnded(ctx) then
+                    self:_finishReplayMatch(ctx, "Trận kết thúc trước Action " .. tostring(index))
+                end
+                break
+            end
+            firstActionProcessed = true
+
             local actionOK, message = false, "Action chưa hoàn tất"
             local actionStart = os.clock()
             local attemptNumber = 0
-
             while self.Playing and token == self._playToken
                 and runGeneration == self._replayRunGeneration do
                 if isMacroContextEnded(ctx) then break end
                 attemptNumber += 1
+                attempted += 1
                 local actionCallOK, resultOK, resultMessage = pcall(function()
                     return self:_runAction(action, token, ctx)
                 end)
@@ -14731,39 +14769,33 @@ function MacroEngine:_startReplayRun(ctx, isAutoRepeat)
                     actionOK = resultOK == true
                     message = tostring(resultMessage or (actionOK and "Hoàn tất" or "Action chưa hoàn tất"))
                 end
-
                 if actionOK then break end
 
-                local retryDelay
                 if isFirstPlacement then
-                    -- The first PlaceUnit is the gate: retry indefinitely every 20 seconds
-                    -- until the game confirms the unit/model mapping or the match/script stops.
-                    retryCount += 1
-                    retryDelay = 20
+                    -- Giữ PlaceUnit đầu tiên làm gate, thử vô hạn mỗi 10 giây.
                     self._replayState = "WAITING_FOR_FIRST_PLACE"
                     if api then
                         api.setMacroStatus(string.format(
-                            "FIRST PLACE WAIT · action %d/%d · attempt %d failed · retry in 20s · %s",
+                            "FIRST PLACE WAIT · Action %d/%d · lần thử %d · thử lại sau 10s · %s",
                             index, #actions, attemptNumber, message), false)
                     end
+                    if not waitReplayDelay(10) then break end
                 else
-                    if retryCount >= 10 then break end
-                    retryCount += 1
-                    retryDelay = 2
                     self._replayState = "WAITING_FOR_ACTION"
                     self._replayBlockedIndex = index
                     self._waitingQueue = {}
-                    for queuedIndex = index, #actions do
-                        self._waitingQueue[#self._waitingQueue + 1] = actions[queuedIndex]
+                    for _, queued in ipairs(pendingQueue) do
+                        self._waitingQueue[#self._waitingQueue + 1] = queued.Action
                     end
+                    self._waitingQueue[#self._waitingQueue + 1] = action
+                    if attemptNumber >= 10 then break end
                     if api then
                         api.setMacroStatus(string.format(
-                            "FIFO RETRY · Action %d/%d · attempt %d/11 · retry in 2s · %s",
-                            index, #actions, retryCount + 1, message), false)
+                            "ACTION RETRY · %d/%d · lần %d/10 · thử lại sau 2s · %s",
+                            index, #actions, attemptNumber, message), false)
                     end
+                    if not waitReplayDelay(2) then break end
                 end
-
-                if not waitReplayDelay(retryDelay) then break end
             end
 
             if not self.Playing or token ~= self._playToken
@@ -14773,42 +14805,40 @@ function MacroEngine:_startReplayRun(ctx, isAutoRepeat)
                 break
             end
 
-            self._replayState = "RUNNING_MACRO"
             self._replayBlockedIndex = nil
             self._waitingQueue = {}
-            attempted += 1
-
             if actionOK then
                 completedCount += 1
+                lastFailureByIndex[index] = nil
+                refreshReplayFailureList()
                 if api then
-                    api.setMacroStatus(string.format("ACTION %d/%d · %s",
-                        index, #actions, tostring(message)), true)
+                    api.setMacroStatus(string.format(
+                        "ACTION DONE · %d/%d · %s",
+                        completedCount, #actions - skippedCount, tostring(message)), true)
                 end
             else
-                failedCount += 1
-                if action.Type == "PlaceUnit" then
-                    local recordId = tonumber(action.ID)
-                    if recordId then self._failedPlaceRecordIds[recordId] = tostring(message) end
-                    if self._placeRetryStates then self._placeRetryStates[action] = nil end
-                end
-                table.insert(self._replayFailedActions, {
+                local failure = {
                     Index = index, Type = tostring(action.Type),
                     Sequence = tonumber(action.Sequence) or index,
                     ActualElapsed = os.clock() - actionStart,
                     Reason = tostring(message), Attempts = attemptNumber,
-                })
-                warn(string.format("[DUY MACRO] Action %d (%s) skipped after %d attempts: %s",
+                    RotatedToTail = true,
+                }
+                lastFailureByIndex[index] = failure
+                refreshReplayFailureList()
+                table.insert(pendingQueue, { Index = index, Action = action })
+                warn(string.format(
+                    "[DUY MACRO] Action %d (%s) failed %d times; moved to queue tail: %s",
                     index, tostring(action.Type), attemptNumber, tostring(message)))
                 if api then
                     api.setMacroStatus(string.format(
-                        "BỎ QUA ACTION %d/%d (%s) · %d attempts · FIFO continues · %s",
-                        index, #actions, tostring(action.Type), attemptNumber, tostring(message)), false)
+                        "ROTATED TO QUEUE TAIL · Action %d/%d · 10 lần chưa thành công · còn %d Action chờ · %s",
+                        index, #actions, #pendingQueue - 1, tostring(message)), false)
                 end
             end
-            task.wait()
         end
 
-        if token == self._playToken and self.Playing and not blockedOnAction then
+        if token == self._playToken and self.Playing and #pendingQueue == 0 then
             self.Playing = false
             self._playStartedAt = nil
             stopMacroGameClock(ctx)
@@ -14816,17 +14846,18 @@ function MacroEngine:_startReplayRun(ctx, isAutoRepeat)
             self._replayState = "WAITING_FOR_MATCH_END"
             if api then
                 api.setMacroPlayUI(true, true)
-                local completionMessage = string.format("MACRO COMPLETED · %d/%d · WAITING FOR NEXT MATCH%s",
-                    attempted, #actions, self._autoRepeatArmed and " · REPEAT ON" or "")
+                local completionMessage = string.format(
+                    "MACRO COMPLETED · %d/%d thành công · %d safety skip · WAITING FOR NEXT MATCH%s",
+                    completedCount, #actions, skippedCount, self._autoRepeatArmed and " · REPEAT ON" or "")
                 api.setMacroStatus(completionMessage, true)
                 if api.notify then
-                    api.notify("Macro completed · " .. tostring(completedCount) .. "/" .. tostring(#actions) .. " actions succeeded",
-                        Color3.fromRGB(50, 200, 110), "MACRO COMPLETE")
+                    api.notify("Macro completed · " .. tostring(completedCount) .. "/" .. tostring(#actions - skippedCount)
+                        .. " executable actions succeeded", Color3.fromRGB(50, 200, 110), "MACRO COMPLETE")
                 end
             end
         end
     end)
-    return true, "Macro đã bắt đầu. FIFO chạy theo thứ tự JSON: PlaceUnit đầu retry 20 giây; các Action sau cách nhau 2 giây."
+    return true, "Macro đã bắt đầu: PlaceUnit đầu thử lại mỗi 10 giây; Action khác thử tối đa 10 lần, cách 2 giây, rồi chuyển xuống cuối hàng đợi đến khi thành công."
 end
 
 function MacroEngine:StartPlay(isAutoRepeat, forcedContext)
@@ -16430,24 +16461,51 @@ else
     api.setStatus("Chưa có file Evade. Hãy tạo file và đặt waypoint trước.", Color3.fromRGB(225, 172, 66))
 end
 
+local autoNoclipMatchNumber = nil
+local autoNoclipActive = false
+
+local function setMatchAutoNoclip(enabled)
+    enabled = enabled == true
+    if PlayerController and PlayerController:GetNoclip() ~= enabled then
+        PlayerController:SetNoclip(enabled)
+    end
+    autoNoclipActive = enabled
+end
+
 local function handleEvadeWaveSnapshot(snapshot)
     if destroyed or type(snapshot) ~= "table" then return end
     local runtime = Treost.WaypointRuntime
     local wave = tonumber(snapshot.Wave)
     local matchNumber = tonumber(snapshot.MatchNumber)
 
+    -- Noclip tự động cho từng trận: Wave 1-5 bật, từ Wave 6 tắt.
+    -- Không đọc trạng thái nút Noclip thủ công để quyết định trạng thái tự động.
+    if snapshot.Result == "IN PROGRESS" and matchNumber then
+        if autoNoclipMatchNumber ~= matchNumber then
+            autoNoclipMatchNumber = matchNumber
+            if wave and wave >= 1 and wave <= 5 then setMatchAutoNoclip(true) end
+        end
+        if wave and wave >= 1 and wave <= 5 then
+            setMatchAutoNoclip(true)
+        elseif wave and wave >= 6 then
+            setMatchAutoNoclip(false)
+        end
+    elseif snapshot.Result == "WIN (VICTORY)" or snapshot.Result == "LOSS (DEFEAT)" then
+        if autoNoclipActive then setMatchAutoNoclip(false) end
+    end
+
     -- Sau khi đạt ngưỡng, Smart Evade chỉ chạy đến hết trận đó.
-    -- Khi Scanner phát hiện Wave 1/2 của trận kế tiếp, khởi động lại Waypoint từ Point 1.
+    -- Khi Scanner phát hiện trận mới, khởi động lại từ waypoint gần nhân vật nhất.
     -- Nếu nhân vật chưa sẵn sàng hoặc file thiếu điểm, giữ trạng thái chờ và thử lại ở snapshot sau.
-    if runtime.AutoEvadeEnabled and runtime.AutoSwitchedToOriginal
+    if runtime.AutoEvadeEnabled
         and snapshot.Result == "IN PROGRESS" and wave and wave <= 2
-        and matchNumber and matchNumber > (tonumber(runtime.SmartEvadeMatchNumber) or 0) then
-        local restored, restoreMessage = Treost.startWaypointMode()
+        and matchNumber and matchNumber > (tonumber(runtime.LastStartedMatch) or 0) then
+        local restored, restoreMessage = Treost.startWaypointMode(true)
         if restored then
             runtime.LastStartedMatch = matchNumber
             runtime.SmartEvadeMatchNumber = nil
             if api and api.setEvadeStatus then
-                api.setEvadeStatus("MODE: WAYPOINT · trận mới · Point 1", Color3.fromRGB(100, 255, 140))
+                api.setEvadeStatus("MODE: WAYPOINT · trận mới · bắt đầu từ điểm gần nhất · chạy liên tục", Color3.fromRGB(100, 255, 140))
             end
         elseif api and api.setEvadeStatus then
             api.setEvadeStatus("Chờ khôi phục Waypoint: " .. tostring(restoreMessage), Color3.fromRGB(255, 190, 90))
