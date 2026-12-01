@@ -11784,8 +11784,13 @@ end
 -- Hook PlaceUnit hợp lệ vẫn được ghi theo Remote gốc, không bị ảnh hưởng bởi bộ lọc này.
 local function isKnownSummonedCompanionName(name)
     local normalized = string.lower(tostring(name or ""))
+    -- Buddy tự sinh Minion1/Minion2/Minion3 khi nâng cấp.
+    -- Đây không phải Unit được người chơi đặt: chỉ loại khi không có PlaceUnit request riêng.
+    local buddySpawnedMinion = normalized:match("^minion%d+$") ~= nil
+        or normalized:match("^minion_%d+$") ~= nil
     return normalized:find("bunny", 1, true) ~= nil
         or normalized:find("chicken", 1, true) ~= nil
+        or buddySpawnedMinion
 end
 
 -- Buddy có thể sinh Model phụ trong Entities. Chỉ loại Model phụ có metadata summon/clone,
@@ -14864,8 +14869,9 @@ function MacroEngine:_startReplayRun(ctx, isAutoRepeat)
                 break
             end
 
-            -- Phase 1: xử lý HẾT PlaceUnit trước. Action đặt lỗi sẽ quay lại cuối vòng
-            -- PlaceUnit và được thử tiếp; Upgrade/Sell/Action khác tuyệt đối chưa chạy.
+            -- Phase 1: xử lý HẾT PlaceUnit trước. Mỗi Unit được thử tối đa 15 lần trong một lượt;
+            -- nếu vẫn lỗi thì đưa xuống cuối hàng đợi, các Unit còn lại được thử trước.
+            -- Cứ xoay vòng như vậy cho đến khi tất cả PlaceUnit thành công; Upgrade/Sell chưa chạy.
             -- Phase 2: chỉ khi không còn PlaceUnit chờ mới chạy UpgradeUnit rồi Action khác.
             local hasPendingPlace = false
             for _, queued in ipairs(pendingQueue) do
@@ -14897,7 +14903,7 @@ function MacroEngine:_startReplayRun(ctx, isAutoRepeat)
             end)
             local entry = table.remove(pendingQueue, 1)
             local index, action = entry.Index, entry.Action
-            if firstActionProcessed and not waitReplayDelay(1) then
+            if firstActionProcessed and not waitReplayDelay(0.5) then
                 if self.Playing and token == self._playToken and isMacroContextEnded(ctx) then
                     self:_finishReplayMatch(ctx, "Trận kết thúc trước Action " .. tostring(index))
                 end
@@ -14937,11 +14943,11 @@ function MacroEngine:_startReplayRun(ctx, isAutoRepeat)
                 if attemptNumber >= maxAttempts then break end
                 if api then
                     api.setMacroStatus(string.format(
-                        "ACTION RETRY · %d/%d · %s lần %d/%d · thử lại sau 1s · %s",
+                        "ACTION RETRY · %d/%d · %s lần %d/%d · thử lại sau 0,5s · %s",
                         index, #actions, isPlacementAction and "PLACE" or "ACTION",
                         attemptNumber, maxAttempts, message), false)
                 end
-                if not waitReplayDelay(1) then break end
+                if not waitReplayDelay(0.5) then break end
             end
 
             if not self.Playing or token ~= self._playToken
