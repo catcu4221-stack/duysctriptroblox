@@ -5191,6 +5191,11 @@ local WaypointRuntime = {
     AutoAround = false, -- true = chạy liên tục giữa các Point, không chờ phát hiện quái
     MatchLoopContinuous = false, -- tự chạy liên tục trong trận mới, không phụ thuộc Auto Around
     LastStartedMatch = 1,
+    -- Watchdog cho MoveTo: tự phát lại lệnh khi nhân vật chậm/dừng hoặc lệch nhẹ khỏi tuyến.
+    LastMoveRefreshAt = 0,
+    LastMoveTargetIndex = nil,
+    LastMoveProgressPosition = nil,
+    LastMoveProgressAt = 0,
 }
 
 local function getStoredEvadePoints()
@@ -5268,6 +5273,10 @@ local function startWaypointMode(forceContinuous)
     WaypointRuntime.AutoSwitchedToOriginal = false
     WaypointRuntime.SmartEvadeMatchNumber = nil
     WaypointRuntime.ManualOverride = false
+    WaypointRuntime.LastMoveRefreshAt = 0
+    WaypointRuntime.LastMoveTargetIndex = nil
+    WaypointRuntime.LastMoveProgressPosition = nil
+    WaypointRuntime.LastMoveProgressAt = 0
 
     local firstMovePoint = PlayerController:GetWaypointMovePosition(points[nearestIndex])
     local firstDistance = PlayerController:GetFly() and
@@ -5278,6 +5287,10 @@ local function startWaypointMode(forceContinuous)
         WaypointRuntime.Moving = true
         AppState.WaypointMoveExpected = true
         AppState.WaypointGoalPosition = firstMovePoint
+        WaypointRuntime.LastMoveRefreshAt = tick()
+        WaypointRuntime.LastMoveTargetIndex = nearestIndex
+        WaypointRuntime.LastMoveProgressPosition = root.Position
+        WaypointRuntime.LastMoveProgressAt = tick()
         humanoid:MoveTo(firstMovePoint)
         setEvadeStatus("Waypoint: đang đi đến Point gần nhất " .. tostring(nearestIndex), Color3.fromRGB(255, 190, 90))
     elseif forceContinuous == true then
@@ -5376,11 +5389,35 @@ local function updateWaypointMovement(humanoid, root, enemies)
         local targetDistance = PlayerController:GetFly() and
             (Vector3.new(root.Position.X - movementTarget.X, 0, root.Position.Z - movementTarget.Z)).Magnitude
             or (root.Position - movementTarget).Magnitude
+        local continuous = WaypointRuntime.AutoAround or WaypointRuntime.MatchLoopContinuous
+        local arrivalThreshold = continuous and 4.5 or 3
+
+        -- MoveTo của Humanoid có thể tự kết thúc khi va chạm/đường đi bị lệch nhẹ.
+        -- Không coi MoveToFinished=false hoặc lệch khỏi quỹ đạo là đã tới đích: watchdog
+        -- đo tiến triển và phát lại MoveTo cùng đích nếu bị khựng, đồng thời refresh định kỳ.
+        local watchdogNow = tick()
+        local progressPosition = WaypointRuntime.LastMoveProgressPosition
+        local progressElapsed = watchdogNow - (WaypointRuntime.LastMoveProgressAt or 0)
+        local progressDistance = progressPosition and (root.Position - progressPosition).Magnitude or math.huge
+        local stalled = progressElapsed >= 1.15 and progressDistance < 0.45 and targetDistance > arrivalThreshold
+        local targetChanged = WaypointRuntime.LastMoveTargetIndex ~= targetIndex
+        local refreshDue = watchdogNow - (WaypointRuntime.LastMoveRefreshAt or 0) >= 1.0
+        if targetChanged or stalled or refreshDue then
+            WaypointRuntime.LastMoveTargetIndex = targetIndex
+            WaypointRuntime.LastMoveRefreshAt = watchdogNow
+            WaypointRuntime.LastMoveProgressPosition = root.Position
+            WaypointRuntime.LastMoveProgressAt = watchdogNow
+            AppState.WaypointMoveExpected = true
+            AppState.WaypointGoalPosition = movementTarget
+            pcall(function() humanoid:MoveTo(movementTarget) end)
+        elseif progressElapsed >= 1.15 then
+            WaypointRuntime.LastMoveProgressPosition = root.Position
+            WaypointRuntime.LastMoveProgressAt = watchdogNow
+        end
+
         -- AUTO AROUND: chuyển thẳng sang điểm kế tiếp khi còn ở sát điểm hiện tại.
         -- Không phát MoveTo(root.Position), vì lệnh dừng này tạo ra nhịp khựng giữa các chặng.
         -- Ngưỡng lớn hơn một chút giúp lệnh MoveTo kế tiếp được phát trước khi nhân vật đứng khựng.
-        local continuous = WaypointRuntime.AutoAround or WaypointRuntime.MatchLoopContinuous
-        local arrivalThreshold = continuous and 4.5 or 3
         if targetDistance <= arrivalThreshold then
             WaypointRuntime.CurrentIndex = targetIndex
             WaypointRuntime.PausedTargetIndex = nil
@@ -5393,6 +5430,10 @@ local function updateWaypointMovement(humanoid, root, enemies)
                 WaypointRuntime.Moving = true
                 AppState.WaypointMoveExpected = true
                 AppState.WaypointGoalPosition = nextMovePoint
+                WaypointRuntime.LastMoveRefreshAt = tick()
+                WaypointRuntime.LastMoveTargetIndex = nextIndex
+                WaypointRuntime.LastMoveProgressPosition = root.Position
+                WaypointRuntime.LastMoveProgressAt = tick()
                 humanoid:MoveTo(nextMovePoint)
                 setEvadeStatus("Waypoint liên tục · Point " .. tostring(targetIndex)
                     .. " → Point " .. tostring(nextIndex), Color3.fromRGB(255, 190, 90))
@@ -16589,16 +16630,16 @@ local function handleEvadeWaveSnapshot(snapshot)
     local wave = tonumber(snapshot.Wave)
     local matchNumber = tonumber(snapshot.MatchNumber)
 
-    -- Noclip tự động cho từng trận: Wave 1-5 bật, từ Wave 6 tắt.
+    -- Noclip tự động chỉ bật trong Wave 1; từ Wave 2 trở đi tắt.
     -- Không đọc trạng thái nút Noclip thủ công để quyết định trạng thái tự động.
     if snapshot.Result == "IN PROGRESS" and matchNumber then
         if autoNoclipMatchNumber ~= matchNumber then
             autoNoclipMatchNumber = matchNumber
-            if wave and wave >= 1 and wave <= 5 then setMatchAutoNoclip(true) end
+            if wave and wave == 1 then setMatchAutoNoclip(true) end
         end
-        if wave and wave >= 1 and wave <= 5 then
+        if wave and wave == 1 then
             setMatchAutoNoclip(true)
-        elseif wave and wave >= 6 then
+        elseif wave and wave >= 2 then
             setMatchAutoNoclip(false)
         end
     elseif snapshot.Result == "WIN (VICTORY)" or snapshot.Result == "LOSS (DEFEAT)" then
