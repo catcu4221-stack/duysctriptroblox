@@ -5203,12 +5203,6 @@ local WaypointRuntime = {
     LastMoveTargetIndex = nil,
     LastMoveProgressPosition = nil,
     LastMoveProgressAt = 0,
-    -- Auto Around recovery: nếu đứng yên >0.7s thì bật tạm Noclip + Fly,
-    -- bỏ qua waypoint đang bị kẹt và đi tới waypoint kế tiếp.
-    AroundRecoveryActive = false,
-    AroundRecoveryTargetIndex = nil,
-    AroundRecoveryOwnNoclip = false,
-    AroundRecoveryOwnFly = false,
 }
 
 local function getStoredEvadePoints()
@@ -5290,10 +5284,6 @@ local function startWaypointMode(forceContinuous)
     WaypointRuntime.LastMoveTargetIndex = nil
     WaypointRuntime.LastMoveProgressPosition = nil
     WaypointRuntime.LastMoveProgressAt = 0
-    WaypointRuntime.AroundRecoveryActive = false
-    WaypointRuntime.AroundRecoveryTargetIndex = nil
-    WaypointRuntime.AroundRecoveryOwnNoclip = false
-    WaypointRuntime.AroundRecoveryOwnFly = false
 
     local firstMovePoint = PlayerController:GetWaypointMovePosition(points[nearestIndex])
     local firstDistance = PlayerController:GetFly() and
@@ -5330,12 +5320,6 @@ local function startWaypointMode(forceContinuous)
 end
 
 local function stopAllEvadeModes()
-    if WaypointRuntime.AroundRecoveryOwnFly then pcall(function() PlayerController:SetFly(false) end) end
-    if WaypointRuntime.AroundRecoveryOwnNoclip then pcall(function() PlayerController:SetNoclip(false) end) end
-    WaypointRuntime.AroundRecoveryActive = false
-    WaypointRuntime.AroundRecoveryTargetIndex = nil
-    WaypointRuntime.AroundRecoveryOwnFly = false
-    WaypointRuntime.AroundRecoveryOwnNoclip = false
     haltWaypointMovement()
     WaypointRuntime.Enabled = false
     WaypointRuntime.AutoEvadeEnabled = false
@@ -5362,12 +5346,6 @@ local function switchToOriginalSmartEvade(reason)
     if not WaypointRuntime.AutoEvadeEnabled or not WaypointRuntime.Enabled then return false end
     -- OVERWAVE: giữ Waypoint đến hết trận, không chuyển Smart Evade dù Wave bao nhiêu.
     if WaypointRuntime.OverWave == true then return false end
-    if WaypointRuntime.AroundRecoveryOwnFly then pcall(function() PlayerController:SetFly(false) end) end
-    if WaypointRuntime.AroundRecoveryOwnNoclip then pcall(function() PlayerController:SetNoclip(false) end) end
-    WaypointRuntime.AroundRecoveryActive = false
-    WaypointRuntime.AroundRecoveryTargetIndex = nil
-    WaypointRuntime.AroundRecoveryOwnFly = false
-    WaypointRuntime.AroundRecoveryOwnNoclip = false
     haltWaypointMovement()
     WaypointRuntime.Enabled = false
     WaypointRuntime.AutoSwitchedToOriginal = true
@@ -5436,52 +5414,8 @@ local function updateWaypointMovement(humanoid, root, enemies)
             or state == Enum.HumanoidStateType.FallingDown
         local landedAfterJump = WaypointRuntime.LastMoveWasAirborne == true and not airborne
         WaypointRuntime.LastMoveWasAirborne = airborne
-        local aroundRecoveryEnabled = WaypointRuntime.AutoAround == true and not WaypointRuntime.AroundRecoveryActive
-        local aroundStalled = aroundRecoveryEnabled and progressElapsed >= 0.7
-            and progressDistance < 0.45 and targetDistance > arrivalThreshold
         local stalled = progressElapsed >= 1.15 and progressDistance < 0.45 and targetDistance > arrivalThreshold
         local targetChanged = WaypointRuntime.LastMoveTargetIndex ~= targetIndex
-
-        -- Auto Around: nếu nhân vật gần như đứng yên 0.7 giây, bật tạm Noclip + Fly,
-        -- bỏ waypoint đang mắc tường và điều hướng tới điểm kế tiếp.
-        if aroundStalled then
-            local nextIndex = (targetIndex % #WaypointRuntime.Points) + 1
-            WaypointRuntime.AroundRecoveryActive = true
-            WaypointRuntime.AroundRecoveryTargetIndex = nextIndex
-            WaypointRuntime.AroundRecoveryOwnNoclip = not PlayerController:GetNoclip()
-            WaypointRuntime.AroundRecoveryOwnFly = not PlayerController:GetFly()
-            if WaypointRuntime.AroundRecoveryOwnNoclip then
-                pcall(function() PlayerController:SetNoclip(true) end)
-            end
-            if WaypointRuntime.AroundRecoveryOwnFly then
-                local flyOK = false
-                pcall(function() flyOK = PlayerController:SetFly(true) == true end)
-                if not flyOK then
-                    WaypointRuntime.AroundRecoveryActive = false
-                    WaypointRuntime.AroundRecoveryTargetIndex = nil
-                    if WaypointRuntime.AroundRecoveryOwnNoclip then
-                        pcall(function() PlayerController:SetNoclip(false) end)
-                    end
-                    WaypointRuntime.AroundRecoveryOwnNoclip = false
-                    WaypointRuntime.AroundRecoveryOwnFly = false
-                end
-            end
-            if WaypointRuntime.AroundRecoveryActive then
-                targetIndex = nextIndex
-                target = WaypointRuntime.Points[targetIndex]
-                movementTarget = PlayerController:GetWaypointMovePosition(target)
-                targetDistance = (Vector3.new(root.Position.X - movementTarget.X, 0, root.Position.Z - movementTarget.Z)).Magnitude
-                WaypointRuntime.TargetIndex = targetIndex
-                WaypointRuntime.LastMoveTargetIndex = targetIndex
-                WaypointRuntime.LastMoveRefreshAt = watchdogNow
-                WaypointRuntime.LastMoveProgressPosition = root.Position
-                WaypointRuntime.LastMoveProgressAt = watchdogNow
-                AppState.WaypointMoveExpected = true
-                AppState.WaypointGoalPosition = movementTarget
-                pcall(function() humanoid:MoveTo(movementTarget) end)
-                setEvadeStatus("Auto Around: kẹt tường · bật Noclip + Fly · đi Point " .. tostring(nextIndex), Color3.fromRGB(255, 190, 90))
-            end
-        end
         -- Refresh định kỳ ngắn để MoveTo không bị mất sau cú nhảy/va chạm.
         local refreshDue = watchdogNow - (WaypointRuntime.LastMoveRefreshAt or 0) >= 0.65
         if targetChanged or stalled or refreshDue or landedAfterJump then
@@ -5503,18 +5437,6 @@ local function updateWaypointMovement(humanoid, root, enemies)
         if targetDistance <= arrivalThreshold then
             WaypointRuntime.CurrentIndex = targetIndex
             WaypointRuntime.PausedTargetIndex = nil
-
-            if WaypointRuntime.AroundRecoveryActive
-                and WaypointRuntime.AroundRecoveryTargetIndex == targetIndex then
-                if WaypointRuntime.AroundRecoveryOwnFly then pcall(function() PlayerController:SetFly(false) end) end
-                if WaypointRuntime.AroundRecoveryOwnNoclip then pcall(function() PlayerController:SetNoclip(false) end) end
-                WaypointRuntime.AroundRecoveryActive = false
-                WaypointRuntime.AroundRecoveryTargetIndex = nil
-                WaypointRuntime.AroundRecoveryOwnFly = false
-                WaypointRuntime.AroundRecoveryOwnNoclip = false
-                -- Recalculate normal waypoint destination after temporary Fly is disabled.
-                setEvadeStatus("Đã thoát kẹt tại Point " .. tostring(targetIndex) .. " · tắt Noclip + Fly", Color3.fromRGB(100, 255, 140))
-            end
 
             if continuous then
                 local nextIndex = (targetIndex % #WaypointRuntime.Points) + 1
@@ -10771,6 +10693,25 @@ local function decodeMacroValue(value, depth)
     return output
 end
 
+-- Banana Peel co the luu metadata duong di ben trong payload Remote goc,
+-- khong nhat thiet nam o cap Action. Doc lan luot Action, PlacementParams va RemoteArgs.
+local function macroActionPathNumber(action, fieldName)
+    if type(action) ~= "table" then return nil end
+    local number = tonumber(decodeMacroValue(action[fieldName]))
+    if number ~= nil then return number end
+
+    local params = decodeMacroValue(action.PlacementParams)
+    local nested = macroPayloadFindField(params, fieldName)
+    number = tonumber(decodeMacroValue(nested))
+    if number ~= nil then return number end
+
+    local remoteArgs = decodeMacroValue(action.RemoteArgs)
+    nested = macroPayloadFindField(remoteArgs, fieldName)
+    number = tonumber(decodeMacroValue(nested))
+    if number ~= nil then return number end
+    return nil
+end
+
 local function parseVectorString(raw)
     if typeof(raw) == "Vector3" then return raw end
     if type(raw) ~= "string" then return nil end
@@ -12809,7 +12750,8 @@ function MacroEngine:_saveRecord(reason)
             end
             if action.PayloadSerializationComplete == false then incompletePayloads += 1 end
             if isBananaMacroUnit(action.Unit) and action.RecordMode == "HOOK"
-                and action.PathMetadataCaptured ~= true then
+                and (macroActionPathNumber(action, "PathIndex") == nil
+                    or macroActionPathNumber(action, "DistanceAlongPath") == nil) then
                 bananaWithoutTopLevelPathMetadata += 1
             end
         end
@@ -14538,15 +14480,9 @@ function MacroEngine:_runAction(action, token, ctx)
         if type(params) ~= "table" then params = {} end
         if isBananaMacroUnit(action.Unit) then
             -- Ưu tiên metadata cấp cao theo schema JSON mới; JSON cũ vẫn đọc path fields trong payload.
-            local pathIndex = decodeMacroValue(action.PathIndex)
-            local distanceAlongPath = decodeMacroValue(action.DistanceAlongPath)
-            if pathIndex == nil then pathIndex = macroPayloadFindField(params, "PathIndex") end
-            if distanceAlongPath == nil then distanceAlongPath = macroPayloadFindField(params, "DistanceAlongPath") end
-            if pathIndex == nil and remoteValues then pathIndex = macroPayloadFindField(remoteValues, "PathIndex") end
-            if distanceAlongPath == nil and remoteValues then
-                distanceAlongPath = macroPayloadFindField(remoteValues, "DistanceAlongPath")
-            end
-            if tonumber(pathIndex) == nil or tonumber(distanceAlongPath) == nil then
+            local pathIndex = macroActionPathNumber(action, "PathIndex")
+            local distanceAlongPath = macroActionPathNumber(action, "DistanceAlongPath")
+            if pathIndex == nil or distanceAlongPath == nil then
                 return false, "Banana Peel thiếu PathIndex/DistanceAlongPath dạng số; không thể replay an toàn."
             end
             params.PathIndex = tonumber(pathIndex)
@@ -15217,8 +15153,8 @@ function MacroEngine:StartPlay(isAutoRepeat, forcedContext)
                 return false, "PlaceUnit Action " .. tostring(index) .. " thiếu Unit hoặc Position/CF."
             end
             if isBananaMacroUnit(action.Unit)
-                and (tonumber(decodeMacroValue(action.PathIndex)) == nil
-                    or tonumber(decodeMacroValue(action.DistanceAlongPath)) == nil) then
+                and (macroActionPathNumber(action, "PathIndex") == nil
+                    or macroActionPathNumber(action, "DistanceAlongPath") == nil) then
                 return false, "Banana Peel Action " .. tostring(index) .. " thiếu PathIndex/DistanceAlongPath dạng số."
             end
             recordedIds[id] = true
