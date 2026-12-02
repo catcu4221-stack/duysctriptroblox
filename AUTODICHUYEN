@@ -11990,7 +11990,8 @@ function MacroEngine:_onEntityAdded(model)
                 local pathIndex = readUnitNumberField("PathIndex")
                 local distanceAlongPath = readUnitNumberField("DistanceAlongPath")
                 local banana = isBananaMacroUnit(info.name)
-                local bananaPathReady = pathIndex ~= nil and distanceAlongPath ~= nil
+                -- Banana Peel co the dat tu do: Position/CF la du lieu vi tri chinh.
+                -- PathIndex/DistanceAlongPath chi la metadata bo sung neu game co gui.
                 local action = self:_queueAction({
                     Valid = true,
                     Type = "PlaceUnit",
@@ -12004,9 +12005,8 @@ function MacroEngine:_onEntityAdded(model)
                     RecordMode = "OBSERVER",
                     TimeSource = "MODEL_DETECTED",
                     PlacementPayloadCaptured = false,
-                    ReplayReady = (not banana) or bananaPathReady,
-                    ReplayBlockReason = banana and not bananaPathReady
-                        and "Banana Peel không expose PathIndex/DistanceAlongPath trên Model; cần Hook PlaceUnit để ghi đúng metadata đường đi." or nil,
+                    ReplayReady = true,
+                    ReplayBlockReason = nil,
                     PayloadWarning = "OBSERVER fallback: Position/CF được lấy từ Model; không có Remote payload gốc.",
                 }, detectTime, detectSeq)
                 if action then
@@ -12742,18 +12742,12 @@ function MacroEngine:_saveRecord(reason)
 
     local unresolvedPlaces = 0
     local incompletePayloads = 0
-    local bananaWithoutTopLevelPathMetadata = 0
     for _, action in ipairs(self.Actions) do
         if action.Type == "PlaceUnit" then
             if tonumber(action.ID) == nil or tonumber(action.ID) <= 0 or action.Valid == false then
                 unresolvedPlaces += 1
             end
             if action.PayloadSerializationComplete == false then incompletePayloads += 1 end
-            if isBananaMacroUnit(action.Unit) and action.RecordMode == "HOOK"
-                and (macroActionPathNumber(action, "PathIndex") == nil
-                    or macroActionPathNumber(action, "DistanceAlongPath") == nil) then
-                bananaWithoutTopLevelPathMetadata += 1
-            end
         end
     end
     local actionCounts = { UpgradeUnit = 0, ToggleAutoUpgrade = 0, UpgradeAll = 0, LockUnit = 0 }
@@ -12819,17 +12813,13 @@ function MacroEngine:_saveRecord(reason)
         statusMessage = statusMessage .. " · " .. self:GetHookSummary()
             .. (copied and " · Đã copy báo cáo chẩn đoán vào clipboard (dán gửi lại để phân tích)." or "")
         if self._recordMode == "OBSERVER" then
-            statusMessage = statusMessage .. " [OBSERVER fallback: Place thường dựng lại từ Position/CF; Banana chỉ Replay-ready khi có PathIndex + DistanceAlongPath. Action phụ thuộc Remote Hook vẫn cần kiểm tra GetHookSummary.]"
+            statusMessage = statusMessage .. " [OBSERVER fallback: Banana Peel dat tu do se dung Position/CF; payload Remote goc khong duoc ghi trong che do nay.]"
         end
         if unresolvedPlaces > 0 then
             statusMessage = statusMessage .. " CẢNH BÁO: " .. tostring(unresolvedPlaces) .. " PlaceUnit chưa ánh xạ được ID; cần kiểm tra trước khi Replay."
         end
         if incompletePayloads > 0 then
             statusMessage = statusMessage .. " CẢNH BÁO: " .. tostring(incompletePayloads) .. " payload có trường Unsupported, không thể bảo đảm Replay chính xác."
-        end
-        if bananaWithoutTopLevelPathMetadata > 0 then
-            statusMessage = statusMessage .. " Có " .. tostring(bananaWithoutTopLevelPathMetadata)
-                .. " Banana Peel không có đủ PathIndex/DistanceAlongPath ở cấp params; hãy kiểm tra PlacementParams gốc trong JSON."
         end
         local recordPanelMessage
         if ok and MacroStore:HasPersistence() then
@@ -12839,12 +12829,11 @@ function MacroEngine:_saveRecord(reason)
         else
             recordPanelMessage = "RECORD SAVE FAILED · " .. tostring(message or "Unknown error")
         end
-        if unresolvedPlaces > 0 or incompletePayloads > 0 or bananaWithoutTopLevelPathMetadata > 0 then
+        if unresolvedPlaces > 0 or incompletePayloads > 0 then
             recordPanelMessage ..= " · CHECK PLACEMENT WARNINGS"
         end
         api.setMacroStatus(recordPanelMessage, ok and MacroStore:HasPersistence()
-            and unresolvedPlaces == 0 and incompletePayloads == 0
-            and bananaWithoutTopLevelPathMetadata == 0)
+            and unresolvedPlaces == 0 and incompletePayloads == 0)
         if api.notify then
             if ok and MacroStore:HasPersistence() then
                 api.notify("Macro recorded and saved to file · " .. tostring(#cleanActions) .. " actions", Color3.fromRGB(50, 200, 110), "RECORD COMPLETE")
@@ -13256,7 +13245,8 @@ function MacroEngine:_recordRemote(remote, args, eventTime, response, eventSeq, 
             RemoteArgs = encodedRemoteArgs,
             PlacementPayloadVersion = 3,
             PlacementPayloadCaptured = true,
-            ReplayReady = not isBanana or pathMetadataCaptured,
+            -- Banana Peel dat tu do duoc replay bang Position/CF; metadata path la tuy chon.
+            ReplayReady = true,
             PayloadSerializationComplete = payloadComplete,
             PathMetadataCaptured = pathMetadataCaptured,
             PathMetadataWarning = isBanana and not pathMetadataCaptured
@@ -14448,12 +14438,11 @@ function MacroEngine:_runAction(action, token, ctx)
         local hasPlacementPayload = action.PlacementPayloadCaptured == true
             or type(action.PlacementParams) == "table" or type(action.RemoteArgs) == "table"
         local hasCoordinates = position ~= nil or cframe ~= nil
-        local hasBananaPath = tonumber(pathIndex) ~= nil and tonumber(distanceAlongPath) ~= nil
-        local reconstructable = hasCoordinates and (not isBanana or hasBananaPath)
+        -- Vi tri Banana Peel tren ban do duoc khoi phuc tu Position/CF.
+        -- PathIndex/DistanceAlongPath chi can neu payload goc co su dung chung.
+        local reconstructable = hasCoordinates
         if not hasPlacementPayload and not reconstructable then
-            return false, isBanana
-                and "Banana Peel cần Position/CF cùng PathIndex và DistanceAlongPath trong JSON."
-                or "PlaceUnit cần Position hoặc CF hợp lệ trong JSON."
+            return false, "PlaceUnit cần Position hoặc CF hợp lệ trong JSON."
         end
         if not position and cframe then position = cframe.Position end
         if not position then return false, "PlaceUnit thiếu Position/CFrame hợp lệ." end
@@ -14479,14 +14468,11 @@ function MacroEngine:_runAction(action, token, ctx)
         if type(params) ~= "table" and remoteValues then params = remoteValues[2] end
         if type(params) ~= "table" then params = {} end
         if isBananaMacroUnit(action.Unit) then
-            -- Ưu tiên metadata cấp cao theo schema JSON mới; JSON cũ vẫn đọc path fields trong payload.
+            -- Metadata duong di la tuy chon; Banana dat tu do dung Position/CF.
             local pathIndex = macroActionPathNumber(action, "PathIndex")
             local distanceAlongPath = macroActionPathNumber(action, "DistanceAlongPath")
-            if pathIndex == nil or distanceAlongPath == nil then
-                return false, "Banana Peel thiếu PathIndex/DistanceAlongPath dạng số; không thể replay an toàn."
-            end
-            params.PathIndex = tonumber(pathIndex)
-            params.DistanceAlongPath = tonumber(distanceAlongPath)
+            if pathIndex ~= nil then params.PathIndex = tonumber(pathIndex) end
+            if distanceAlongPath ~= nil then params.DistanceAlongPath = tonumber(distanceAlongPath) end
         end
         params.Position = params.Position or position
         params.CF = params.CF or cframe
@@ -15151,11 +15137,6 @@ function MacroEngine:StartPlay(isAutoRepeat, forcedContext)
             end
             if type(action.Unit) ~= "string" or action.Unit == "" or (not position and not cframe) then
                 return false, "PlaceUnit Action " .. tostring(index) .. " thiếu Unit hoặc Position/CF."
-            end
-            if isBananaMacroUnit(action.Unit)
-                and (macroActionPathNumber(action, "PathIndex") == nil
-                    or macroActionPathNumber(action, "DistanceAlongPath") == nil) then
-                return false, "Banana Peel Action " .. tostring(index) .. " thiếu PathIndex/DistanceAlongPath dạng số."
             end
             recordedIds[id] = true
             soldIds[id] = nil
