@@ -2587,6 +2587,18 @@ end
 -- ============================================================
 -- GUI HELPERS
 -- ============================================================
+-- Shared GUI visibility helper. It is defined outside the GUI builder scope so
+-- both GUI:Build() and the later Auto Difficulty / Auto Tele controllers use it.
+local function isVisibleGui(instance)
+    local node = instance
+    while node and node ~= PlayerGui do
+        if node:IsA("GuiObject") and not node.Visible then return false end
+        if node:IsA("ScreenGui") and not node.Enabled then return false end
+        node = node.Parent
+    end
+    return true
+end
+
 local GUI = {
     _screen = nil,
     _api = nil,
@@ -11479,16 +11491,6 @@ function MacroEngine:SetAutoPlayAgain(enabled)
         end
     end
     return true, "Auto Play Again đã bật để yêu cầu trận mới. Macro Repeat tự quản lý việc chạy lại khi phát hiện trận mới."
-end
-
-local function isVisibleGui(instance)
-    local node = instance
-    while node and node ~= PlayerGui do
-        if node:IsA("GuiObject") and not node.Visible then return false end
-        if node:IsA("ScreenGui") and not node.Enabled then return false end
-        node = node.Parent
-    end
-    return true
 end
 
 local function isChooseLevelVisible()
