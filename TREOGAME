@@ -489,6 +489,16 @@ local function safeNumber(value, fallback)
     return n
 end
 
+local function isVisibleGui(instance)
+    local node = instance
+    while node and node ~= PlayerGui do
+        if node:IsA("GuiObject") and not node.Visible then return false end
+        if node:IsA("ScreenGui") and not node.Enabled then return false end
+        node = node.Parent
+    end
+    return true
+end
+
 -- ============================================================
 -- SAVE MANAGER
 -- ============================================================
@@ -5599,6 +5609,7 @@ do
             for _, name in ipairs(mapOptions) do found[name] = true end
             -- Add visible map-card labels from the live game UI when available.
             for _, node in ipairs(PlayerGui:GetDescendants()) do
+                if screen and node:IsDescendantOf(screen) then continue end
                 if node:IsA("TextLabel") or node:IsA("TextButton") then
                     if isVisibleGui(node) then
                         local text = trim(tostring(node.Text or ""))
@@ -11614,16 +11625,6 @@ function MacroEngine:SetAutoPlayAgain(enabled)
         end
     end
     return true, "Auto Play Again đã bật để yêu cầu trận mới. Macro Repeat tự quản lý việc chạy lại khi phát hiện trận mới."
-end
-
-local function isVisibleGui(instance)
-    local node = instance
-    while node and node ~= PlayerGui do
-        if node:IsA("GuiObject") and not node.Visible then return false end
-        if node:IsA("ScreenGui") and not node.Enabled then return false end
-        node = node.Parent
-    end
-    return true
 end
 
 local function isChooseLevelVisible()
