@@ -2310,6 +2310,7 @@ local MatchScanner = {
     VictoryVisible = false,
     _active = false,
     _connections = {},
+    _scanGeneration = 0,
     _watchedText = {},
     _watchedGui = {},
     _waveLabel = nil,
@@ -2558,12 +2559,10 @@ do
         self._onReport = onReport
         self.WaveSource = "LISTENING FOR WAVE / RESULT"
 
-        -- Mot lan duyet UI khi bat scanner; sau do chi lang nghe su kien Text/Visible.
-        for _, instance in ipairs(PlayerGui:GetDescendants()) do
-            watchGuiObject(self, instance)
-            watchTextObject(self, instance)
-        end
-
+        -- Subscribe first so no new GUI is missed, then inventory existing nodes
+        -- in small batches. A large PlayerGui must never block the first menu frame.
+        self._scanGeneration += 1
+        local scanGeneration = self._scanGeneration
         connect(PlayerGui.DescendantAdded:Connect(function(instance)
             watchGuiObject(self, instance)
             watchTextObject(self, instance)
@@ -2574,11 +2573,26 @@ do
             self._handledTerminalText[instance] = nil
             if self._waveLabel == instance then self._waveLabel = nil end
         end))
+        task.spawn(function()
+            local ok, descendants = pcall(function() return PlayerGui:GetDescendants() end)
+            if not ok or type(descendants) ~= "table" then
+                warn("[DUY SCANNER] Initial GUI inventory failed:", tostring(descendants))
+                return
+            end
+            for index, instance in ipairs(descendants) do
+                if not self._active or scanGeneration ~= self._scanGeneration or destroyed then return end
+                watchGuiObject(self, instance)
+                watchTextObject(self, instance)
+                if index % 80 == 0 then task.wait() end
+            end
+            if self._active and scanGeneration == self._scanGeneration then publish(self) end
+        end)
         publish(self)
     end
 
     function MatchScanner:Stop()
         self._active = false
+        self._scanGeneration += 1
         for _, connection in ipairs(self._connections) do
             pcall(function() connection:Disconnect() end)
         end
@@ -5586,10 +5600,12 @@ do
             end
             saveAutoTeleConfig()
         end
-        local function refreshMapOptions()
+        local function refreshMapOptions(scanLiveUI)
             local found = {}
             for _, name in ipairs(mapOptions) do found[name] = true end
-            -- Add visible map-card labels from the live game UI when available.
+            -- Do not walk the game's entire PlayerGui during GUI:Build. The live
+            -- scan is only run after the user opens the dropdown or presses Refresh.
+            if scanLiveUI ~= false then
             for _, node in ipairs(PlayerGui:GetDescendants()) do
                 if not isOwnedSystemGui(node) and (node:IsA("TextLabel") or node:IsA("TextButton")) then
                     if isVisibleGui(node) then
@@ -5614,6 +5630,7 @@ do
                     end
                 end
             end
+            end -- scanLiveUI
             local result = {}
             for name in pairs(found) do table.insert(result, name) end
             table.sort(result)
@@ -5634,10 +5651,10 @@ do
                 end)
             end
         end
-        refreshMapOptions()
+        refreshMapOptions(false) -- fast initial list; defer live-game scan until user opens it
         mapDropdownButton.Activated:Connect(function()
             mapOptionsList.Visible = not mapOptionsList.Visible
-            if mapOptionsList.Visible then refreshMapOptions() end
+            if mapOptionsList.Visible then refreshMapOptions(true) end
         end)
         mapRefreshButton.Activated:Connect(function()
             refreshMapOptions()
@@ -13867,6 +13884,10 @@ if AutoTeleConfig.AutoRestoreGUI and api.open then
         warn("[DUY GUI] Auto Reopen failed:", tostring(openMessage or openResult))
     end
 end
+
+-- Critical first-frame handoff: let Roblox render the just-built ScreenGui before
+-- settings restore, world-performance changes, lifecycle scans, and macro startup.
+task.wait()
 
 api.setMacroStatus("Đang khởi tạo Macro Engine...", true)
 api.setWebhookStatus(
