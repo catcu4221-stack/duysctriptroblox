@@ -3183,6 +3183,8 @@ do
             ResetOnSpawn = false,
             ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
             IgnoreGuiInset = true,
+            Enabled = true,
+            DisplayOrder = 9999,
         }, PlayerGui)
         self._screen = screen
 
@@ -5438,7 +5440,7 @@ do
         -- ============================================================
         local obbyTab = tabFrames[7]
         local obbyPanel = newInstance("Frame", {
-            Position = UDim2.new(0, 12, 0, 12), Size = UDim2.new(1, -24, 0, 610),
+            Position = UDim2.new(0, 12, 0, 12), Size = UDim2.new(1, -24, 0, 620),
             BackgroundColor3 = C.PANEL, BorderSizePixel = 0,
         }, obbyTab)
         addCorner(obbyPanel, 11)
@@ -13048,7 +13050,73 @@ end
 -- ============================================================
 SaveManager:Init()
 MacroStore:Init()
-api = GUI:Build(callbacks)
+
+-- Build GUI trong protected call: neu mot control/UI component loi khi khoi tao,
+-- hien bang chan doan thay vi de script dung im va khong co menu.
+local guiBuildOK, guiBuildResult = xpcall(function()
+    return GUI:Build(callbacks)
+end, function(err)
+    local trace = tostring(err)
+    if debug and type(debug.traceback) == "function" then
+        local traceOK, fullTrace = pcall(debug.traceback, trace, 2)
+        if traceOK then trace = tostring(fullTrace) end
+    end
+    return trace
+end)
+
+if guiBuildOK and type(guiBuildResult) == "table" then
+    api = guiBuildResult
+else
+    local guiError = tostring(guiBuildResult or "GUI:Build khong tra ve API hop le.")
+    warn("[ChenFuWei] GUI BUILD FAILED: " .. guiError)
+    pcall(function()
+        if GUI._screen then GUI._screen:Destroy(); GUI._screen = nil end
+        local oldDiagnostic = PlayerGui:FindFirstChild("ChenFuWei_BootError")
+        if oldDiagnostic then oldDiagnostic:Destroy() end
+        local diagnostic = Instance.new("ScreenGui")
+        diagnostic.Name = "ChenFuWei_BootError"
+        diagnostic.ResetOnSpawn = false
+        diagnostic.IgnoreGuiInset = true
+        diagnostic.DisplayOrder = 10000
+        diagnostic.Parent = PlayerGui
+        local panel = Instance.new("Frame")
+        panel.Name = "ErrorPanel"
+        panel.AnchorPoint = Vector2.new(0.5, 0.5)
+        panel.Position = UDim2.fromScale(0.5, 0.5)
+        panel.Size = UDim2.new(0.8, 0, 0, 190)
+        panel.BackgroundColor3 = Color3.fromRGB(20, 24, 34)
+        panel.BorderSizePixel = 0
+        panel.Parent = diagnostic
+        local corner = Instance.new("UICorner")
+        corner.CornerRadius = UDim.new(0, 10)
+        corner.Parent = panel
+        local title = Instance.new("TextLabel")
+        title.BackgroundTransparency = 1
+        title.Position = UDim2.new(0, 12, 0, 8)
+        title.Size = UDim2.new(1, -24, 0, 28)
+        title.Font = Enum.Font.GothamBold
+        title.TextSize = 14
+        title.TextColor3 = Color3.fromRGB(255, 110, 110)
+        title.Text = "DUY SYSTEM - GUI STARTUP ERROR"
+        title.Parent = panel
+        local detail = Instance.new("TextLabel")
+        detail.BackgroundTransparency = 1
+        detail.Position = UDim2.new(0, 12, 0, 40)
+        detail.Size = UDim2.new(1, -24, 1, -50)
+        detail.Font = Enum.Font.Code
+        detail.TextSize = 11
+        detail.TextWrapped = true
+        detail.TextXAlignment = Enum.TextXAlignment.Left
+        detail.TextYAlignment = Enum.TextYAlignment.Top
+        detail.TextColor3 = Color3.fromRGB(235, 235, 235)
+        detail.Text = guiError
+        detail.Parent = panel
+    end)
+    -- Cho cac controller con lai chay an toan va khong loi nil khi GUI build that bai.
+    api = setmetatable({}, { __index = function()
+        return function() return nil end
+    end })
+end
 
 api.setMacroStatus("Đang khởi tạo Macro Engine...", true)
 api.setWebhookStatus(
