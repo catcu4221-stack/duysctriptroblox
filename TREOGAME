@@ -33,6 +33,7 @@
 -- ============================================================
 local CONFIG = {
     SAVE_FILE = "duy_system_saves.json",
+    SETTINGS_FILE = "duy_user_settings.json",
     DESTINATION_MAX_HP = 250,
     ENEMY_SCAN_INTERVAL = 0.75,
     -- Scanner duoc chuyen sang event-driven, khong poll PlayerGui lien tuc.
@@ -66,7 +67,6 @@ local TextService = game:GetService("TextService")
 local PathfindingService = game:GetService("PathfindingService")
 local HttpService = game:GetService("HttpService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local TeleportService = game:GetService("TeleportService")
 
 local LP = Players.LocalPlayer
 if not LP then
@@ -75,33 +75,8 @@ end
 
 -- Shared lifecycle flag: declared before every callback/task that reads it.
 local destroyed = false
-local MatchLifecycleController -- forward declaration: shared by Macro, Auto Tele and UI callbacks
-
--- A manual re-run and an auto-queued re-run must not leave two live controllers/menus.
--- ShutdownForReload preserves saved preferences; the normal GUI X button still performs a full close.
-local RUNTIME_REGISTRY_KEY = "__DUY_TARGET_FIRST_SYSTEM_V2315_RUNTIME"
-local runtimeEnvironment = _G
-if type(getgenv) == "function" then
-    local envOK, env = pcall(getgenv)
-    if envOK and type(env) == "table" then runtimeEnvironment = env end
-end
-local previousRuntime = type(runtimeEnvironment) == "table" and runtimeEnvironment[RUNTIME_REGISTRY_KEY] or nil
-if type(previousRuntime) == "table" and type(previousRuntime.ShutdownForReload) == "function" then
-    pcall(previousRuntime.ShutdownForReload)
-end
 
 local PlayerGui = LP:WaitForChild("PlayerGui")
-
--- Shared GUI ownership filter is declared before GUI:Build so dropdown scanners
--- can call it during the initial Build pass (Lua lexical-scope requirement).
-local function isOwnedSystemGui(object)
-    local node = object
-    while node and node ~= PlayerGui do
-        if node.Name == "ChenFuWei" or node.Name == "DuySystem" then return true end
-        node = node.Parent
-    end
-    return false
-end
 
 -- Discord webhook client-only. URL duoc luu trong file rieng tren may cua ban
 -- de tu nap lai sau khi chay lai script; khong luu vao file Map/Macro.
@@ -292,148 +267,6 @@ end
 local function getHumanoid()
     local character = getCharacter()
     return character and character:FindFirstChildOfClass("Humanoid") or nil
-end
-
--- ============================================================
--- GARDEN TOWER DEFENSE AUTO TELE CONFIG
--- Luu rieng voi Map/Macro files de khong bi ghi de khi doi profile.
--- ============================================================
-local AUTO_TELE_CONFIG_FILE = "duy_gtd_autotele_config.json"
-local AutoTeleConfig = {
-    Enabled = false, -- Auto Tele chỉ điều khiển Lobby/booth/map; không tự quyết định Return Lobby.
-    AutoRestoreGUI = false,
-    AutoRestoreSettings = false,
-    AutoReturnLobbyEnabled = false,
-    MatchesBeforeReturnLobby = 1,
-    CompletedMatches = 0,
-    LifecycleState = "WAITING_FOR_MATCH",
-    ActiveMatchKey = nil,
-    ActiveMatchContextName = nil,
-    ActiveMatchStartStamp = nil,
-    ActiveMatchJobId = nil,
-    LastCompletedMatchKey = nil,
-    ReturnRequestedMatchKey = nil,
-    ReturnAttemptedMatchKey = nil,
-    LoaderURL = "",
-    SelectedMap = "Volcanic Vengeance",
-    GameMode = "Elf Mode", -- Christmas event mode; valid values: Classic / Elf Mode
-    DifficultyId = "dif_normal",
-    DifficultyLevel = 2,
-    BoothNumber = 1,
-    BoothPositions = {},
-    LastHandledMatchKey = nil, -- legacy compatibility; no longer authorizes a teleport.
-    MainToggles = {
-        AutoDifficulty = false,
-        AutoPlayAgain = false,
-        AutoSkip = false,
-        AutoAbility = false,
-        AntiAFK = false,
-        MacroPlay = false,
-        DifficultyLevel = 2,
-    },
-}
-
-local function saveAutoTeleConfig()
-    if type(writefile) ~= "function" then
-        return false, "Executor khong ho tro writefile; cau hinh chi ton tai trong phien nay."
-    end
-    local ok, err = pcall(function()
-        writefile(AUTO_TELE_CONFIG_FILE, HttpService:JSONEncode(AutoTeleConfig))
-    end)
-    if not ok then return false, tostring(err) end
-    return true, "Da luu cau hinh Auto Tele."
-end
-
-local function loadAutoTeleConfig()
-    if type(readfile) ~= "function" then return false end
-    local ok, raw = pcall(readfile, AUTO_TELE_CONFIG_FILE)
-    if not ok or type(raw) ~= "string" or raw == "" then return false end
-    local decodedOK, decoded = pcall(function() return HttpService:JSONDecode(raw) end)
-    if not decodedOK or type(decoded) ~= "table" then return false end
-
-    AutoTeleConfig.Enabled = decoded.Enabled == true
-    AutoTeleConfig.AutoRestoreGUI = decoded.AutoRestoreGUI == true
-    AutoTeleConfig.AutoRestoreSettings = decoded.AutoRestoreSettings == true
-    AutoTeleConfig.AutoReturnLobbyEnabled = decoded.AutoReturnLobbyEnabled == true
-    AutoTeleConfig.MatchesBeforeReturnLobby = math.clamp(math.floor(tonumber(decoded.MatchesBeforeReturnLobby) or 1), 1, 999)
-    AutoTeleConfig.CompletedMatches = math.clamp(math.floor(tonumber(decoded.CompletedMatches) or 0), 0, 999)
-    local validLifecycleStates = {
-        WAITING_FOR_MATCH = true, LOBBY = true, IN_MATCH = true, MATCH_ENDED = true, RETURNING_TO_LOBBY = true,
-    }
-    AutoTeleConfig.LifecycleState = validLifecycleStates[decoded.LifecycleState] and decoded.LifecycleState or "WAITING_FOR_MATCH"
-    AutoTeleConfig.ActiveMatchKey = type(decoded.ActiveMatchKey) == "string" and decoded.ActiveMatchKey or nil
-    AutoTeleConfig.ActiveMatchContextName = type(decoded.ActiveMatchContextName) == "string" and decoded.ActiveMatchContextName or nil
-    AutoTeleConfig.ActiveMatchStartStamp = tonumber(decoded.ActiveMatchStartStamp)
-    AutoTeleConfig.ActiveMatchJobId = type(decoded.ActiveMatchJobId) == "string" and decoded.ActiveMatchJobId or nil
-    AutoTeleConfig.LastCompletedMatchKey = type(decoded.LastCompletedMatchKey) == "string" and decoded.LastCompletedMatchKey or nil
-    AutoTeleConfig.ReturnRequestedMatchKey = type(decoded.ReturnRequestedMatchKey) == "string" and decoded.ReturnRequestedMatchKey or nil
-    AutoTeleConfig.ReturnAttemptedMatchKey = type(decoded.ReturnAttemptedMatchKey) == "string" and decoded.ReturnAttemptedMatchKey or nil
-    AutoTeleConfig.LoaderURL = type(decoded.LoaderURL) == "string" and decoded.LoaderURL or ""
-    AutoTeleConfig.SelectedMap = type(decoded.SelectedMap) == "string" and decoded.SelectedMap or AutoTeleConfig.SelectedMap
-    AutoTeleConfig.GameMode = (decoded.GameMode == "Classic" or decoded.GameMode == "Elf Mode") and decoded.GameMode or AutoTeleConfig.GameMode
-    AutoTeleConfig.DifficultyId = type(decoded.DifficultyId) == "string" and decoded.DifficultyId or AutoTeleConfig.DifficultyId
-    AutoTeleConfig.DifficultyLevel = math.clamp(tonumber(decoded.DifficultyLevel) or 2, 1, 7)
-    AutoTeleConfig.BoothNumber = math.clamp(math.floor(tonumber(decoded.BoothNumber) or 1), 1, 4)
-    AutoTeleConfig.LastHandledMatchKey = type(decoded.LastHandledMatchKey) == "string"
-        and decoded.LastHandledMatchKey or nil
-
-    if type(decoded.BoothPositions) == "table" then
-        AutoTeleConfig.BoothPositions = {}
-        for index = 1, 4 do
-            local components = decoded.BoothPositions[tostring(index)] or decoded.BoothPositions[index]
-            if type(components) == "table" and #components == 12 then
-                local valid = true
-                for _, value in ipairs(components) do
-                    if type(tonumber(value)) ~= "number" then valid = false break end
-                end
-                if valid then AutoTeleConfig.BoothPositions[tostring(index)] = components end
-            end
-        end
-    end
-
-    if type(decoded.MainToggles) == "table" then
-        for key, defaultValue in pairs(AutoTeleConfig.MainToggles) do
-            if key == "DifficultyLevel" then
-                AutoTeleConfig.MainToggles[key] = math.clamp(tonumber(decoded.MainToggles[key]) or defaultValue, 1, 7)
-            else
-                AutoTeleConfig.MainToggles[key] = decoded.MainToggles[key] == true
-            end
-        end
-    end
-    return true
-end
-
-loadAutoTeleConfig()
-
-local function saveBoothPosition(index)
-    index = math.floor(tonumber(index) or 0)
-    if index < 1 or index > 4 then return false, "Chi chap nhan buong 1 den 4." end
-    local root = getHRP()
-    if not root then return false, "Khong tim thay HumanoidRootPart." end
-    AutoTeleConfig.BoothPositions[tostring(index)] = { root.CFrame:GetComponents() }
-    local ok, message = saveAutoTeleConfig()
-    if not ok then return false, message end
-    return true, string.format("Da luu vi tri buong %d: %.1f, %.1f, %.1f.", index,
-        root.Position.X, root.Position.Y, root.Position.Z)
-end
-
-local function getBoothCFrame(index)
-    local components = AutoTeleConfig.BoothPositions[tostring(math.floor(tonumber(index) or 0))]
-    if type(components) ~= "table" or #components ~= 12 then return nil end
-    local values = {}
-    for i = 1, 12 do
-        values[i] = tonumber(components[i])
-        if not values[i] then return nil end
-    end
-    local ok, result = pcall(function() return CFrame.new(table.unpack(values)) end)
-    return ok and result or nil
-end
-
-local function saveMainToggle(key, value)
-    AutoTeleConfig.MainToggles = AutoTeleConfig.MainToggles or {}
-    AutoTeleConfig.MainToggles[key] = value
-    AutoTeleConfig.MainToggles.DifficultyLevel = AutoTeleConfig.DifficultyLevel
-    saveAutoTeleConfig()
 end
 
 local function trim(value)
@@ -2310,7 +2143,6 @@ local MatchScanner = {
     VictoryVisible = false,
     _active = false,
     _connections = {},
-    _scanGeneration = 0,
     _watchedText = {},
     _watchedGui = {},
     _waveLabel = nil,
@@ -2559,10 +2391,12 @@ do
         self._onReport = onReport
         self.WaveSource = "LISTENING FOR WAVE / RESULT"
 
-        -- Subscribe first so no new GUI is missed, then inventory existing nodes
-        -- in small batches. A large PlayerGui must never block the first menu frame.
-        self._scanGeneration += 1
-        local scanGeneration = self._scanGeneration
+        -- Mot lan duyet UI khi bat scanner; sau do chi lang nghe su kien Text/Visible.
+        for _, instance in ipairs(PlayerGui:GetDescendants()) do
+            watchGuiObject(self, instance)
+            watchTextObject(self, instance)
+        end
+
         connect(PlayerGui.DescendantAdded:Connect(function(instance)
             watchGuiObject(self, instance)
             watchTextObject(self, instance)
@@ -2573,26 +2407,11 @@ do
             self._handledTerminalText[instance] = nil
             if self._waveLabel == instance then self._waveLabel = nil end
         end))
-        task.spawn(function()
-            local ok, descendants = pcall(function() return PlayerGui:GetDescendants() end)
-            if not ok or type(descendants) ~= "table" then
-                warn("[DUY SCANNER] Initial GUI inventory failed:", tostring(descendants))
-                return
-            end
-            for index, instance in ipairs(descendants) do
-                if not self._active or scanGeneration ~= self._scanGeneration or destroyed then return end
-                watchGuiObject(self, instance)
-                watchTextObject(self, instance)
-                if index % 80 == 0 then task.wait() end
-            end
-            if self._active and scanGeneration == self._scanGeneration then publish(self) end
-        end)
         publish(self)
     end
 
     function MatchScanner:Stop()
         self._active = false
-        self._scanGeneration += 1
         for _, connection in ipairs(self._connections) do
             pcall(function() connection:Disconnect() end)
         end
@@ -2656,18 +2475,6 @@ end
 -- ============================================================
 -- GUI HELPERS
 -- ============================================================
--- Shared GUI visibility helper. It is defined outside the GUI builder scope so
--- both GUI:Build() and the later Auto Difficulty / Auto Tele controllers use it.
-local function isVisibleGui(instance)
-    local node = instance
-    while node and node ~= PlayerGui do
-        if node:IsA("GuiObject") and not node.Visible then return false end
-        if node:IsA("ScreenGui") and not node.Enabled then return false end
-        node = node.Parent
-    end
-    return true
-end
-
 local GUI = {
     _screen = nil,
     _api = nil,
@@ -2749,7 +2556,7 @@ do
         {"THÔNG BÁO POP-UP", "TOAST NOTIFICATIONS"},
         {"QUẢN LÝ MACRO", "MACRO FILE MANAGER"},
         {"FILE MACRO: CHƯA CHỌN · SỐ ACTION: --", "MACRO FILE: NONE · ACTIONS: --"},
-        {"TRẠNG THÁI: SẴN SÀNG", "Status: READY"},
+        {"TRẠNG THÁI: SẴN SÀNG", "STATUS: READY"},
         {"NHẬP JSON", "IMPORT JSON"},
         {"XUẤT JSON", "EXPORT JSON"},
         {"NHẬP MAP", "IMPORT MAP"},
@@ -3248,24 +3055,16 @@ do
         table.insert(GUI._connections, beginConnection)
     end
     function GUI:Build(callbacks)
-        -- A previous runtime is asked to shut down before Build; this is a final guard
-        -- for stale GUI instances that have no registered runtime owner.
         local old = PlayerGui:FindFirstChild("ChenFuWei") or PlayerGui:FindFirstChild("DuySystem")
-        if old then
-            pcall(function() old.Enabled = false end)
-            old:Destroy()
-        end
+        if old then old:Destroy() end
 
         local screen = newInstance("ScreenGui", {
             Name = "ChenFuWei",
             ResetOnSpawn = false,
-            Enabled = true,
-            DisplayOrder = 1000000,
             ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
             IgnoreGuiInset = true,
         }, PlayerGui)
         self._screen = screen
-        screen.Enabled = true
 
         local window = newInstance("Frame", {
             Name = "MainWindow",
@@ -3275,8 +3074,6 @@ do
             BackgroundColor3 = C.BG,
             BorderSizePixel = 0,
         }, screen)
-        self._window = window
-        window.Visible = true
         addCorner(window, 11)
         addStroke(window, Color3.fromRGB(55, 82, 122), 1)
 
@@ -3368,13 +3165,10 @@ do
             Radius = 23,
         })
         logo.Visible = false
-        self._logo = logo
 
-        -- The main window is moved from its outer border only. The header and inner
-        -- controls remain available for clicks; the content area is reserved for scrolling.
+        makeDraggable(header, window)
         makeDraggable(logo, logo)
 
-        do -- FIX: boc khoi de GUI:Build khong vuot gioi han 200 local cua Luau
         local resizeCorners = {
             { name = "TopLeft", sx = -1, sy = -1, anchor = Vector2.new(0, 0), position = UDim2.new(0, 3, 0, 3), glyph = "◤" },
             { name = "TopRight", sx = 1, sy = -1, anchor = Vector2.new(1, 0), position = UDim2.new(1, -3, 0, 3), glyph = "◥" },
@@ -3435,7 +3229,6 @@ do
             end
         end)
         table.insert(self._connections, resizeEndConnection)
-        end -- FIX: het khoi resize
 
         local function collapseMenu()
             window.Visible = false
@@ -3742,24 +3535,14 @@ do
             end)
         end
 
-        -- Drag handles are thin strips on the window border. Scrolling inside pages
-        -- never moves the whole menu.
-        local borderDragHandles = {
-            { Name = "TopBorderDrag", Position = UDim2.new(0, 24, 0, 0), Size = UDim2.new(1, -150, 0, 10) },
-            { Name = "LeftBorderDrag", Position = UDim2.new(0, 0, 0, 24), Size = UDim2.new(0, 10, 1, -48) },
-            { Name = "RightBorderDrag", Position = UDim2.new(1, -10, 0, 24), Size = UDim2.new(0, 10, 1, -48) },
-            { Name = "BottomBorderDrag", Position = UDim2.new(0, 24, 1, -10), Size = UDim2.new(1, -48, 0, 10) },
-        }
-        for _, edge in ipairs(borderDragHandles) do
-            local handle = newInstance("TextButton", {
-                Name = edge.Name, Position = edge.Position, Size = edge.Size,
-                BackgroundTransparency = 1, BorderSizePixel = 0, Text = "",
-                AutoButtonColor = false, Active = true, Selectable = false, ZIndex = 90,
-            }, window)
-            makeDraggable(handle, window)
-        end
+        -- Keo cua so tu vung nen cua noi dung va thanh tab, ngoai header.
+        -- Cac nut/tab con van nhan click rieng, khong bi doi thanh thao tac keo.
+        makeDraggable(content, window)
+        makeDraggable(sidebar, window)
 
-        local tabNames = { "MAIN", "TARGET", "MACRO", "WEBHOOK", "PERF", "SETTING", "OBBY" }
+        local tabNames = isMobileLayout
+            and { "MAIN", "TARGET", "MACRO", "WEBHOOK", "PERF", "INFO", "SETTING" }
+            or { "MAIN", "TARGET", "MACRO", "WEBHOOK", "PERF", "INFO", "SETTING" }
         local tabButtons = {}
         local tabFrames = {}
 
@@ -3773,9 +3556,9 @@ do
                 })
             tabButtons[index] = tabButton
 
-            -- MAIN/TARGET/MACRO/WEBHOOK/PERF/OBBY all scroll inside the content viewport.
-            -- SETTING is a normal frame because it owns a dedicated ScrollingFrame inside.
-            local scrollableTab = index ~= 6
+            -- MAIN va TARGET deu la ScrollingFrame: automation co the dai hon viewport,
+            -- khong tran khoi cua so va khong de menu bi keo dai theo noi dung.
+            local scrollableTab = index == 1 or index == 2 or index == 4 or index == 7
             local frameClass = scrollableTab and "ScrollingFrame" or "Frame"
             local frameProperties = {
                 Size = UDim2.new(1, 0, 1, 0),
@@ -3784,17 +3567,23 @@ do
                 Active = true,
             }
             if scrollableTab then
-                frameProperties.CanvasSize = UDim2.new(0, 0, 0, 0)
+                local canvasHeight = index == 1 and 600 or (index == 2 and 540 or 700)
+                frameProperties.CanvasSize = UDim2.new(0, 0, 0, canvasHeight)
                 frameProperties.ScrollBarThickness = 4
                 frameProperties.ScrollBarImageColor3 = C.ACCENT
                 frameProperties.ScrollingDirection = Enum.ScrollingDirection.Y
-                frameProperties.ScrollingEnabled = true
                 frameProperties.Active = true
                 frameProperties.ClipsDescendants = true
-                frameProperties.AutomaticCanvasSize = Enum.AutomaticSize.Y
+                frameProperties.AutomaticCanvasSize = Enum.AutomaticSize.None
             end
             local frame = newInstance(frameClass, frameProperties, content)
             tabFrames[index] = frame
+        end
+
+        -- Register drag on each tab frame only after tabFrames has been created.
+        -- Registering earlier referenced a nil/global tabFrames and aborted GUI:Build.
+        for _, tabFrame in ipairs(tabFrames) do
+            makeDraggable(tabFrame, window)
         end
 
         local function switchTab(index)
@@ -3818,7 +3607,7 @@ do
         local globalMain = tabFrames[1]
         local globalPanel = newInstance("Frame", {
             Position = UDim2.new(0, 12, 0, 12),
-            Size = UDim2.new(1, -24, 0, 510),
+            Size = UDim2.new(1, -24, 0, 550),
             BackgroundColor3 = C.PANEL,
             BorderSizePixel = 0,
         }, globalMain)
@@ -3856,7 +3645,7 @@ do
 
         local automationPanel = newInstance("Frame", {
             Position = UDim2.new(0.50, 0, 0, 72),
-            Size = UDim2.new(0.50, -12, 0, 360),
+            Size = UDim2.new(0.50, -12, 0, 400),
             BackgroundColor3 = C.INPUT,
             BorderSizePixel = 0,
         }, globalPanel)
@@ -3866,7 +3655,7 @@ do
             Font = Enum.Font.GothamBold, TextSize = 10, Color = C.ACCENT,
         })
 
-        local selectedDifficultyLevel = math.clamp(tonumber(AutoTeleConfig.DifficultyLevel) or 2, 1, 7)
+        local selectedDifficultyLevel = 1
         local difficultyNames = {
             [1] = "LEVEL 1  •  EASY",
             [2] = "LEVEL 2  •  NORMAL",
@@ -3912,9 +3701,6 @@ do
             levelButton.LayoutOrder = level
             levelButton.Activated:Connect(function()
                 selectedDifficultyLevel = level
-                AutoTeleConfig.DifficultyLevel = level
-                AutoTeleConfig.MainToggles.DifficultyLevel = level
-                saveAutoTeleConfig()
                 difficultyButton.Text = difficultyNames[level] .. "   ▼"
                 difficultyList.Visible = false
                 setStatus(uiLanguage == "VI"
@@ -3973,6 +3759,18 @@ do
             end
             if not ok then autoAbilitySetter(false, true) end
             setStatus(message, ok and C.GREEN or C.YELLOW)
+        end)
+
+        makeLabel(automationPanel, "MATCH GAP / DIFFICULTY WAIT (SECONDS)",
+            UDim2.new(0, 10, 0, 344), UDim2.new(1, -95, 0, 24), { TextSize = 8, Color = C.DIM, Wrapped = true })
+        local difficultyWaitBox = makeTextBox(automationPanel, "0",
+            UDim2.new(1, -76, 0, 342), UDim2.new(0, 66, 0, 27))
+        difficultyWaitBox.Text = "0"
+        difficultyWaitBox.FocusLost:Connect(function()
+            local value = tonumber(difficultyWaitBox.Text)
+            if not value then value = 0 end
+            value = math.clamp(value, 0, 300)
+            difficultyWaitBox.Text = tostring(value)
         end)
 
         makeLabel(globalPanel,
@@ -4093,7 +3891,7 @@ do
         addStroke(macroStatusCard, Color3.fromRGB(48, 66, 96), 1)
         local macroFileStatus = makeLabel(macroStatusCard, "MACRO FILE: NONE · ACTIONS: --",
             UDim2.new(0, 10, 0, 6), UDim2.new(1, -20, 0, 18), { TextSize = 11, Color = C.ACCENT })
-        local macroProgressStatus = makeLabel(macroStatusCard, "Status: READY",
+        local macroProgressStatus = makeLabel(macroStatusCard, "STATUS: READY",
             UDim2.new(0, 10, 0, 28), UDim2.new(1, -20, 0, 34), { TextSize = 11, Color = C.DIM, Wrapped = true })
 
         local importMacroButton = makeButton(macroScroll, "IMPORT JSON", UDim2.new(0, 6, 0, 322), UDim2.new(0.5, -9, 0, 30), {
@@ -4307,7 +4105,7 @@ do
             local exportMessage = "Export complete: " .. tostring(path or "RAM")
                 .. (clipboardOK and " · copied to clipboard." or " · file saved.")
             setStatus(exportMessage, C.GREEN)
-            macroProgressStatus.Text = "Status: " .. localizeText(exportMessage, uiLanguage)
+            macroProgressStatus.Text = "STATUS: " .. localizeText(exportMessage, uiLanguage)
             macroProgressStatus.TextColor3 = C.GREEN
             updateMacroFileStatus()
         end)
@@ -4418,7 +4216,7 @@ do
         addStroke(mapFileStatusCard, Color3.fromRGB(48, 66, 96), 1)
         local mapFileStatusLabel = makeLabel(mapFileStatusCard, "CURRENT MAP: -- · ROUTE: 0 · NOT READY",
             UDim2.new(0, 8, 0, 4), UDim2.new(1, -16, 0, 18), { TextSize = 10, Color = C.DIM, Wrapped = true })
-        local mapOperationStatusLabel = makeLabel(mapFileStatusCard, "Status: READY",
+        local mapOperationStatusLabel = makeLabel(mapFileStatusCard, "STATUS: READY",
             UDim2.new(0, 8, 0, 27), UDim2.new(1, -16, 0, 20), { TextSize = 10, Color = C.ACCENT, Wrapped = true })
 
         -- MAIN TAB: RIGHT PANEL
@@ -4445,8 +4243,9 @@ do
 
         local setSpeedUI = function() end
         local speedModeButton = makeButton(rightPanel, "SPEED MODE: NORMAL", UDim2.new(0, 10, 0, 36), UDim2.new(1, -20, 0, 30), { Background = C.BUTTON })
-        local setNoclipUI = makeToggle(rightPanel, "NOCLIP", UDim2.new(0, 10, 0, 75), callbacks.onNoclip)
-        local setFollowUI = makeToggle(rightPanel, "AUTO FOLLOW", UDim2.new(0, 10, 0, 109), callbacks.onAutoFollow)
+        speedModeButton:SetAttribute("Mode", "NORMAL")
+        local setNoclipUI, getNoclipUI = makeToggle(rightPanel, "NOCLIP", UDim2.new(0, 10, 0, 75), callbacks.onNoclip)
+        local setFollowUI, getFollowUI = makeToggle(rightPanel, "AUTO FOLLOW", UDim2.new(0, 10, 0, 109), callbacks.onAutoFollow)
         local setScannerUI = function() end
 
         local targetLabel = makeLabel(rightPanel, "Target: --  |  HP: --\nRoute progress: --",
@@ -4524,7 +4323,6 @@ do
         end)
 
         -- JSON attachment exports: select an existing library item, then upload its JSON file.
-        do -- FIX: boc khoi de GUI:Build khong vuot gioi han 200 local cua Luau
         local selectedDiscordMacroKey = nil
         local selectedDiscordMapKey = nil
         local macroExportEntries, mapExportEntries = {}, {}
@@ -4695,7 +4493,6 @@ do
             mapDiscordStatus.Text = tostring(message or "")
             mapDiscordStatus.TextColor3 = ok and C.GREEN or C.RED
         end)
-        end -- FIX: het khoi Discord export
 
         -- TAB 5: HIỆU NĂNG
         local performancePanel = newInstance("Frame", {
@@ -4728,8 +4525,9 @@ do
         addCorner(performanceScroll, 6)
 
         local performanceSetters = {}
+        local performanceGetters = {}
         local performanceModeButtons = {}
-        local antiAfkSetter
+        local antiAfkSetter, antiAfkGetter
         makeLabel(performanceScroll, "CHỌN CHẾ ĐỘ THỦ CÔNG", UDim2.new(0, 10, 0, 6),
             UDim2.new(1, -20, 0, 18), { Font = Enum.Font.GothamBold, TextSize = 10, Color = C.TEXT })
         local performanceModes = {
@@ -4774,16 +4572,17 @@ do
         for index, row in ipairs(performanceRows) do
             local y = 133 + (index - 1) * 47
             local optionName = row[1]
-            local setToggle = makeToggle(performanceScroll, row[2], UDim2.new(0, 10, 0, y), function(enabled)
+            local setToggle, getToggle = makeToggle(performanceScroll, row[2], UDim2.new(0, 10, 0, y), function(enabled)
                 callbacks.onPerformanceChanged(optionName, enabled)
             end)
             performanceSetters[optionName] = setToggle
+            performanceGetters[optionName] = getToggle
             makeLabel(performanceScroll, row[3], UDim2.new(0, 10, 0, y + 27),
                 UDim2.new(1, -30, 0, 17), { TextSize = 8, Color = C.DIM })
         end
         -- Anti-AFK tach rieng khoi cac tuy chon do hoa.
         local antiAfkY = 133 + #performanceRows * 47
-        antiAfkSetter = makeToggle(performanceScroll, "ANTI-AFK (CHỐNG TỰ NGẮT KHI IDLE)",
+        antiAfkSetter, antiAfkGetter = makeToggle(performanceScroll, "ANTI-AFK (CHỐNG TỰ NGẮT KHI IDLE)",
             UDim2.new(0, 10, 0, antiAfkY), function(enabled)
                 local ok, message = callbacks.onAntiAFKChanged(enabled)
                 if not ok then
@@ -5016,7 +4815,7 @@ do
         exportMapButton.Activated:Connect(function()
             local ok, message = callbacks.onExportMap(nil)
             setStatus(message, ok and C.GREEN or C.RED)
-            mapOperationStatusLabel.Text = "Status: " .. localizeText(tostring(message or ""), uiLanguage)
+            mapOperationStatusLabel.Text = "STATUS: " .. localizeText(tostring(message or ""), uiLanguage)
             mapOperationStatusLabel.TextColor3 = ok and C.GREEN or C.RED
         end)
 
@@ -5027,9 +4826,12 @@ do
         end)
         speedModeButton.Activated:Connect(function()
             local mode = callbacks.onToggleSpeedMode()
+            speedModeButton:SetAttribute("Mode", mode)
             speedModeButton.Text = mode == "MATCH_ENEMY" and "SPEED MODE: THEO TỐC ĐỘ QUÁI" or "SPEED MODE: BÌNH THƯỜNG"
         end)
 
+
+        local notificationsSetter, notificationsGetter
 
         local function formatUIValue(value)
             if value == nil then return "null" end
@@ -5099,6 +4901,7 @@ do
             setFollowUI = setFollowUI,
             setScannerUI = setScannerUI,
             setSpeedModeUI = function(mode)
+                speedModeButton:SetAttribute("Mode", mode == "MATCH_ENEMY" and "MATCH_ENEMY" or "NORMAL")
                 if mode == "MATCH_ENEMY" then
                     speedModeButton.Text = uiLanguage == "VI" and "SPEED MODE: THEO TỐC ĐỘ QUÁI" or "SPEED MODE: MATCH ENEMY"
                 else
@@ -5144,17 +4947,83 @@ do
                 return {
                     AutoDifficulty = getAutoDifficulty and getAutoDifficulty() or false,
                     DifficultyLevel = selectedDifficultyLevel,
+                    DifficultyWaitSeconds = math.clamp(tonumber(difficultyWaitBox.Text) or 0, 0, 300),
                     AutoPlayAgain = getAutoPlayAgain and getAutoPlayAgain() or false,
                     AutoSkip = getAutoSkip and getAutoSkip() or false,
                     AutoAbility = getAutoAbility and getAutoAbility() or false,
                 }
             end,
+            captureSettingsSnapshot = function()
+                local performance = {}
+                for name, getter in pairs(performanceGetters) do performance[name] = getter() == true end
+                return {
+                    AutoDifficulty = getAutoDifficulty and getAutoDifficulty() or false,
+                    DifficultyLevel = selectedDifficultyLevel,
+                    DifficultyWaitSeconds = math.clamp(tonumber(difficultyWaitBox.Text) or 0, 0, 300),
+                    AutoPlayAgain = getAutoPlayAgain and getAutoPlayAgain() or false,
+                    AutoSkip = getAutoSkip and getAutoSkip() or false,
+                    AutoAbility = getAutoAbility and getAutoAbility() or false,
+                    GameSpeed = activeGameSpeed,
+                    Noclip = getNoclipUI and getNoclipUI() or false,
+                    AutoFollow = getFollowUI and getFollowUI() or false,
+                    SpeedMode = speedModeButton:GetAttribute("Mode") or "NORMAL",
+                    BossHP = bossHPBox.Text,
+                    PerformanceMode = activePerformanceMode,
+                    Performance = performance,
+                    AntiAFK = antiAfkGetter and antiAfkGetter() or false,
+                    Notifications = notificationsGetter and notificationsGetter() or false,
+                }
+            end,
+            applySettingsSnapshot = function(settings)
+                if type(settings) ~= "table" then return false, "Settings JSON không hợp lệ." end
+                selectedDifficultyLevel = math.clamp(math.floor(tonumber(settings.DifficultyLevel) or 1), 1, 7)
+                difficultyButton.Text = difficultyNames[selectedDifficultyLevel] .. "   ▼"
+                difficultyWaitBox.Text = tostring(math.clamp(tonumber(settings.DifficultyWaitSeconds) or 0, 0, 300))
+                autoDifficultySetter(settings.AutoDifficulty == true, false)
+                autoPlayAgainSetter(settings.AutoPlayAgain == true, false)
+                autoSkipSetter(settings.AutoSkip == true, false)
+                autoAbilitySetter(settings.AutoAbility == true, false)
+                setNoclipUI(settings.Noclip == true, false)
+                setFollowUI(settings.AutoFollow == true and MapManager:IsReady(), false)
+                local desiredMode = settings.SpeedMode == "MATCH_ENEMY" and "MATCH_ENEMY" or "NORMAL"
+                if speedModeButton:GetAttribute("Mode") ~= desiredMode and callbacks.onToggleSpeedMode then
+                    local newMode = callbacks.onToggleSpeedMode()
+                    speedModeButton:SetAttribute("Mode", newMode)
+                    self._api.setSpeedModeUI(newMode)
+                end
+                local desiredGameSpeed = math.clamp(math.floor(tonumber(settings.GameSpeed) or 1), 1, 3)
+                if desiredGameSpeed ~= activeGameSpeed then applyGameSpeed(desiredGameSpeed) end
+                if type(settings.BossHP) == "string" then
+                    bossHPBox.Text = settings.BossHP
+                    if trim(settings.BossHP) ~= "" and callbacks.onSetBossHP then callbacks.onSetBossHP(settings.BossHP) end
+                end
+                if type(settings.Performance) == "table" then
+                    local preset = settings.PerformanceMode
+                    if preset and preset ~= "CUSTOM" and callbacks.onPerformancePreset then
+                        callbacks.onPerformancePreset(preset)
+                    else
+                        for name, setter in pairs(performanceSetters) do
+                            setter(settings.Performance[name] == true, false)
+                        end
+                    end
+                end
+                if antiAfkSetter then antiAfkSetter(settings.AntiAFK == true, false) end
+                if notificationsSetter then notificationsSetter(settings.Notifications ~= false, false) end
+                return true, "Đã khôi phục cấu hình đã lưu."
+            end,
+            saveSettingsSnapshot = function()
+                if type(writefile) ~= "function" then return false, "Executor không hỗ trợ writefile; không thể lưu lâu dài." end
+                local snapshot = self._api.captureSettingsSnapshot()
+                local ok, err = pcall(writefile, CONFIG.SETTINGS_FILE, HttpService:JSONEncode(snapshot))
+                if not ok then return false, "Không lưu được Settings: " .. tostring(err) end
+                return true, "Đã lưu toàn bộ cấu hình hiện tại."
+            end,
             setMacroStatus = function(message, ok)
-                macroProgressStatus.Text = "Status: " .. localizeText(tostring(message), uiLanguage)
+                macroProgressStatus.Text = "STATUS: " .. localizeText(tostring(message), uiLanguage)
                 macroProgressStatus.TextColor3 = ok and C.GREEN or C.YELLOW
             end,
             setMapOperationStatus = function(message, ok)
-                mapOperationStatusLabel.Text = "Status: " .. localizeText(tostring(message or ""), uiLanguage)
+                mapOperationStatusLabel.Text = "STATUS: " .. localizeText(tostring(message or ""), uiLanguage)
                 mapOperationStatusLabel.TextColor3 = ok == false and C.RED or C.ACCENT
             end,
             setSelectedKey = function(key)
@@ -5177,16 +5046,15 @@ do
         }
 
         -- ============================================================
-        -- TAB SETTING / SYSTEM INFORMATION / DEVICE PROFILE
+        -- TAB INFORMATION + SETTING / DEVICE PROFILE
         -- ============================================================
         local infoTab = tabFrames[6]
         local compactInfoLayout = isMobileLayout or (window.AbsoluteSize.X - currentSidebarWidth) < 560
         local infoScroll = newInstance("ScrollingFrame", {
             Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, BorderSizePixel = 0,
             ScrollBarThickness = 4, ScrollBarImageColor3 = C.ACCENT,
-            Active = true, ScrollingEnabled = true,
-            CanvasSize = UDim2.new(0, 0, 0, 760),
-            AutomaticCanvasSize = Enum.AutomaticSize.Y,
+            Active = compactInfoLayout, ScrollingEnabled = compactInfoLayout,
+            CanvasSize = compactInfoLayout and UDim2.new(0, 0, 0, 545) or UDim2.new(0, 0, 1, 0),
         }, infoTab)
         local infoPanel = newInstance("Frame", {
             Position = compactInfoLayout and UDim2.new(0, 10, 0, 10) or UDim2.new(0, 10, 0, 12),
@@ -5210,7 +5078,7 @@ do
         local settingTab = infoTab
         local settingPanel = newInstance("Frame", {
             Position = compactInfoLayout and UDim2.new(0, 10, 0, 170) or UDim2.new(0.44, 2, 0, 12),
-            Size = compactInfoLayout and UDim2.new(1, -20, 0, 530) or UDim2.new(0.56, -14, 0, 560),
+            Size = compactInfoLayout and UDim2.new(1, -20, 0, 360) or UDim2.new(0.56, -14, 1, -24),
             BackgroundColor3 = C.PANEL, BorderSizePixel = 0,
         }, infoScroll)
         addCorner(settingPanel, 11)
@@ -5368,151 +5236,6 @@ do
             refreshSystemInfo()
             notify(uiLanguage == "VI" and "Đã cập nhật thông tin thiết bị." or "Device information refreshed.", C.ACCENT)
         end)
-
-        makeLabel(settingPanel, "TELEPORT / GUI RESTORE", UDim2.new(0, 14, 0, 270),
-            UDim2.new(1, -28, 0, 18), { Font = Enum.Font.GothamBold, TextSize = 10, Color = C.ACCENT })
-        local autoRestoreGUISetter, getAutoRestoreGUI
-        autoRestoreGUISetter, getAutoRestoreGUI = makeToggle(settingPanel, "AUTO REOPEN GUI AFTER TELEPORT",
-            UDim2.new(0, 14, 0, 292), function(enabled)
-                if callbacks and callbacks.onAutoRestoreGUIChanged then
-                    local ok, message = callbacks.onAutoRestoreGUIChanged(enabled)
-                    if not ok then return false, message end
-                else
-                    AutoTeleConfig.AutoRestoreGUI = enabled == true
-                    local ok, message = saveAutoTeleConfig()
-                    if not ok then return false, message end
-                end
-                return true, enabled
-                    and "Auto Reopen da bat. Can Raw Loader URL va queue_on_teleport de tu nap lai script."
-                    or "Auto Reopen da tat."
-            end)
-        autoRestoreGUISetter(AutoTeleConfig.AutoRestoreGUI, true)
-        local autoRestoreSettingsSetter = makeToggle(settingPanel, "AUTO RESTORE SETTINGS AFTER TELEPORT",
-            UDim2.new(0, 14, 0, 326), function(enabled)
-                if callbacks and callbacks.onAutoRestoreSettingsChanged then
-                    return callbacks.onAutoRestoreSettingsChanged(enabled)
-                end
-                AutoTeleConfig.AutoRestoreSettings = enabled == true
-                return saveAutoTeleConfig()
-            end)
-        autoRestoreSettingsSetter(AutoTeleConfig.AutoRestoreSettings, true)
-        makeLabel(settingPanel, "RAW LOADER URL (raw link chay lai script chinh)",
-            UDim2.new(0, 14, 0, 362), UDim2.new(1, -28, 0, 16), { TextSize = 8, Color = C.DIM })
-        local loaderURLBox = makeTextBox(settingPanel, "https://raw.githubusercontent.com/your-name/your-repo/main/Loader.lua",
-            UDim2.new(0, 14, 0, 381), UDim2.new(1, -28, 0, 29))
-        loaderURLBox.Text = AutoTeleConfig.LoaderURL or ""
-        loaderURLBox:SetAttribute("ChenFuWeiNoLocalize", true)
-        local saveLoaderURLButton = makeButton(settingPanel, "SAVE LOADER URL",
-            UDim2.new(0, 14, 0, 416), UDim2.new(1, -28, 0, 27), { Background = C.BUTTON, TextSize = 9 })
-        saveLoaderURLButton.Activated:Connect(function()
-            local value = trim(loaderURLBox.Text)
-            local ok, message
-            if callbacks and callbacks.onSaveLoaderURL then
-                ok, message = callbacks.onSaveLoaderURL(value)
-            else
-                if value ~= "" and not value:match("^https://") then
-                    ok, message = false, "Loader URL phai bat dau bang https://."
-                else
-                    AutoTeleConfig.LoaderURL = value
-                    ok, message = saveAutoTeleConfig()
-                end
-            end
-            notify(ok and "Da luu Loader URL." or tostring(message), ok and C.GREEN or C.YELLOW)
-        end)
-
-        makeLabel(settingPanel, "FOUR CLASSIC BOOTH POSITIONS", UDim2.new(0, 14, 0, 450),
-            UDim2.new(1, -28, 0, 18), { Font = Enum.Font.GothamBold, TextSize = 10, Color = C.ACCENT })
-        local boothPositionStatus = makeLabel(settingPanel, "Saved: 0 / 4",
-            UDim2.new(0, 14, 0, 471), UDim2.new(1, -28, 0, 18), { TextSize = 9, Color = C.DIM })
-        local function refreshBoothPositionStatus()
-            local count = 0
-            for index = 1, 4 do
-                if getBoothCFrame(index) then count += 1 end
-            end
-            boothPositionStatus.Text = string.format("Saved booth positions: %d / 4", count)
-        end
-        local setupBoothsButton = makeButton(settingPanel, "SET BOOTH POSITIONS (1 → 4)",
-            UDim2.new(0, 14, 0, 494), UDim2.new(1, -28, 0, 29), { Background = C.GREEN_DARK, TextSize = 9 })
-        local resetBoothsButton = makeButton(settingPanel, "RESET ALL BOOTH POSITIONS",
-            UDim2.new(0, 14, 0, 529), UDim2.new(1, -28, 0, 25), { Background = C.RED_DARK, TextSize = 8 })
-
-        local function openBoothSetupWizard()
-            local oldOverlay = screen:FindFirstChild("BoothSetupOverlay")
-            if oldOverlay then oldOverlay:Destroy() end
-            window.Visible = false
-            local overlay = newInstance("Frame", {
-                Name = "BoothSetupOverlay", Size = UDim2.fromScale(1, 1),
-                BackgroundColor3 = Color3.fromRGB(4, 7, 12), BackgroundTransparency = 0.32,
-                BorderSizePixel = 0, ZIndex = 140, Active = false,
-            }, screen)
-            local card = newInstance("Frame", {
-                AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-                Size = UDim2.new(0, 310, 0, 190), BackgroundColor3 = C.PANEL,
-                BorderSizePixel = 0, ZIndex = 141,
-            }, overlay)
-            addCorner(card, 12)
-            addStroke(card, C.ACCENT, 1)
-            local step = 1
-            local title = makeLabel(card, "SET BOOTH 1", UDim2.new(0, 14, 0, 14),
-                UDim2.new(1, -28, 0, 24), { Font = Enum.Font.GothamBold, TextSize = 14, Color = C.ACCENT })
-            title.ZIndex = 142
-            local instruction = makeLabel(card, "Walk inside Booth 1, then save your current position.",
-                UDim2.new(0, 14, 0, 46), UDim2.new(1, -28, 0, 42),
-                { TextSize = 10, Color = C.TEXT, Wrapped = true, YAlign = Enum.TextYAlignment.Top })
-            instruction.ZIndex = 142
-            local status = makeLabel(card, "Step 1 of 4", UDim2.new(0, 14, 0, 92),
-                UDim2.new(1, -28, 0, 18), { TextSize = 9, Color = C.DIM })
-            status.ZIndex = 142
-            local saveButton = makeButton(card, "SAVE CURRENT POSITION", UDim2.new(0, 14, 0, 119),
-                UDim2.new(1, -28, 0, 30), { Background = C.GREEN_DARK, TextSize = 9, ZIndex = 143 })
-            local cancelButton = makeButton(card, "CANCEL", UDim2.new(0, 14, 0, 155),
-                UDim2.new(1, -28, 0, 24), { Background = C.BUTTON, TextSize = 8, ZIndex = 143 })
-            cancelButton.Activated:Connect(function()
-                overlay:Destroy()
-                window.Visible = true
-                refreshBoothPositionStatus()
-            end)
-            saveButton.Activated:Connect(function()
-                local ok, message
-                if callbacks and callbacks.onSaveBoothPosition then
-                    ok, message = callbacks.onSaveBoothPosition(step)
-                else
-                    ok, message = false, "Save Booth callback is unavailable."
-                end
-                if not ok then
-                    status.Text = tostring(message or "Could not save this position.")
-                    status.TextColor3 = C.RED
-                    return
-                end
-                if step >= 4 then
-                    overlay:Destroy()
-                    window.Visible = true
-                    refreshBoothPositionStatus()
-                    notify("Da luu du 4 vi tri buong Classic.", C.GREEN)
-                    return
-                end
-                step += 1
-                title.Text = "SET BOOTH " .. tostring(step)
-                instruction.Text = "Walk inside Booth " .. tostring(step) .. ", then save your current position."
-                status.Text = "Step " .. tostring(step) .. " of 4"
-                status.TextColor3 = C.DIM
-                saveButton.Text = "SAVE BOOTH " .. tostring(step)
-            end)
-        end
-        setupBoothsButton.Activated:Connect(openBoothSetupWizard)
-        resetBoothsButton.Activated:Connect(function()
-            local ok, message
-            if callbacks and callbacks.onResetBoothPositions then
-                ok, message = callbacks.onResetBoothPositions()
-            else
-                AutoTeleConfig.BoothPositions = {}
-                ok, message = saveAutoTeleConfig()
-            end
-            refreshBoothPositionStatus()
-            notify(ok and "Da xoa 4 vi tri buong." or tostring(message), ok and C.GREEN or C.YELLOW)
-        end)
-        refreshBoothPositionStatus()
-
         -- Language selector intentionally removed: this build uses English UI only.
         local notificationsCard = newInstance("Frame", {
             Position = UDim2.new(0, 10, 0, 80), Size = UDim2.new(1, -20, 0, 38),
@@ -5520,7 +5243,7 @@ do
         }, settingPanel)
         addCorner(notificationsCard, 9)
         addStroke(notificationsCard, Color3.fromRGB(59, 78, 108), 1)
-        local notificationsSetter = makeToggle(notificationsCard, "TOAST NOTIFICATIONS", UDim2.new(0, 10, 0, 4), function(enabled)
+        notificationsSetter, notificationsGetter = makeToggle(notificationsCard, "TOAST NOTIFICATIONS", UDim2.new(0, 10, 0, 4), function(enabled)
             notificationsEnabled = enabled == true
             deviceProfile.Notifications = notificationsEnabled
             saveDeviceProfile()
@@ -5529,386 +5252,6 @@ do
         end)
         notificationsSetter(notificationsEnabled, true)
         refreshSystemInfo()
-
-        -- ============================================================
-        -- TAB OBBY: CLASSIC BOOTH / MAP / DIFFICULTY AUTO TELE
-        -- ============================================================
-        do -- FIX: boc khoi de GUI:Build khong vuot gioi han 200 local cua Luau
-        local obbyTab = tabFrames[7]
-        local obbyPanel = newInstance("Frame", {
-            Position = UDim2.new(0, 12, 0, 12), Size = UDim2.new(1, -24, 0, 690),
-            BackgroundColor3 = C.PANEL, BorderSizePixel = 0,
-        }, obbyTab)
-        addCorner(obbyPanel, 11)
-        addStroke(obbyPanel, Color3.fromRGB(57, 78, 110), 1)
-        makeLabel(obbyPanel, "CLASSIC AUTO TELE", UDim2.new(0, 14, 0, 12),
-            UDim2.new(1, -28, 0, 22), { Font = Enum.Font.GothamBold, TextSize = 12, Color = C.ACCENT })
-        makeLabel(obbyPanel, "Choose a map, API difficulty and one of the four saved booth positions.",
-            UDim2.new(0, 14, 0, 38), UDim2.new(1, -28, 0, 26),
-            { TextSize = 9, Color = C.DIM, Wrapped = true })
-
-        local mapOptions = {
-            "Dojo Dynasty", "Winter Wonderland", "Volcanic Vengeance",
-            "Fantasy Frontier", "Aqua Ambush",
-        }
-        local selectedMapName = AutoTeleConfig.SelectedMap or "Volcanic Vengeance"
-        local selectedDifficultyId = AutoTeleConfig.DifficultyId or "dif_normal"
-        local selectedBoothNumber = math.clamp(tonumber(AutoTeleConfig.BoothNumber) or 1, 1, 4)
-        local difficultyOptions = {
-            { Name = "Easy", Id = "dif_easy", Level = 1 },
-            { Name = "Normal", Id = "dif_normal", Level = 2 },
-            { Name = "Hard", Id = "dif_hard", Level = 3 },
-            { Name = "Insane", Id = "dif_insane", Level = 4 },
-            { Name = "Impossible", Id = "dif_impossible", Level = 5 },
-            { Name = "Apocalypse", Id = "dif_apocalypse", Level = 6 },
-            { Name = "Hell", Id = "dif_hell", Level = 7 },
-        }
-        local function getDifficultyName(id)
-            for _, item in ipairs(difficultyOptions) do if item.Id == id then return item.Name end end
-            return "Normal"
-        end
-
-        makeLabel(obbyPanel, "MAP", UDim2.new(0, 14, 0, 72), UDim2.new(0, 70, 0, 18),
-            { TextSize = 9, Color = C.DIM })
-        local mapDropdownButton = makeButton(obbyPanel, selectedMapName .. "   ▼",
-            UDim2.new(0, 14, 0, 92), UDim2.new(1, -112, 0, 30),
-            { Background = C.BUTTON, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left })
-        mapDropdownButton.TextXAlignment = Enum.TextXAlignment.Left
-        newInstance("UIPadding", { PaddingLeft = UDim.new(0, 8) }, mapDropdownButton)
-        local mapRefreshButton = makeButton(obbyPanel, "↻",
-            UDim2.new(1, -88, 0, 92), UDim2.new(0, 32, 0, 30), { Background = C.BUTTON, TextSize = 15 })
-        local mapOptionsList = newInstance("ScrollingFrame", {
-            Position = UDim2.new(0, 14, 0, 124), Size = UDim2.new(1, -28, 0, 110),
-            BackgroundColor3 = C.INPUT, BorderSizePixel = 0, Visible = false,
-            ScrollBarThickness = 3, ScrollBarImageColor3 = C.ACCENT,
-            CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y,
-            Active = true, ScrollingEnabled = true, ZIndex = 40,
-        }, obbyPanel)
-        addCorner(mapOptionsList, 6)
-        newInstance("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }, mapOptionsList)
-        newInstance("UIPadding", { PaddingTop = UDim.new(0, 3), PaddingLeft = UDim.new(0, 3), PaddingRight = UDim.new(0, 3) }, mapOptionsList)
-        local function saveAutoTeleSelection()
-            AutoTeleConfig.SelectedMap = selectedMapName
-            AutoTeleConfig.DifficultyId = selectedDifficultyId
-            AutoTeleConfig.BoothNumber = selectedBoothNumber
-            for _, item in ipairs(difficultyOptions) do
-                if item.Id == selectedDifficultyId then
-                    AutoTeleConfig.DifficultyLevel = item.Level
-                    AutoTeleConfig.MainToggles.DifficultyLevel = item.Level
-                    break
-                end
-            end
-            saveAutoTeleConfig()
-        end
-        local function refreshMapOptions(scanLiveUI)
-            local found = {}
-            for _, name in ipairs(mapOptions) do found[name] = true end
-            -- Do not walk the game's entire PlayerGui during GUI:Build. The live
-            -- scan is only run after the user opens the dropdown or presses Refresh.
-            if scanLiveUI ~= false then
-            for _, node in ipairs(PlayerGui:GetDescendants()) do
-                if not isOwnedSystemGui(node) and (node:IsA("TextLabel") or node:IsA("TextButton")) then
-                    if isVisibleGui(node) then
-                        local text = trim(tostring(node.Text or ""))
-                        local parent = node.Parent
-                        local cardLike = false
-                        for _ = 1, 4 do
-                            if not parent or parent == PlayerGui then break end
-                            local parentName = tostring(parent.Name or ""):lower()
-                            if parentName:find("map", 1, true) or parentName:find("stage", 1, true) then
-                                cardLike = true
-                                break
-                            end
-                            parent = parent.Parent
-                        end
-                        if cardLike and #text >= 3 and #text <= 48
-                            and not text:lower():find("start game", 1, true)
-                            and not text:lower():find("classic", 1, true)
-                            and not text:lower():find("difficulty", 1, true) then
-                            found[text] = true
-                        end
-                    end
-                end
-            end
-            end -- scanLiveUI
-            local result = {}
-            for name in pairs(found) do table.insert(result, name) end
-            table.sort(result)
-            mapOptions = result
-            for _, child in ipairs(mapOptionsList:GetChildren()) do
-                if child:IsA("TextButton") then child:Destroy() end
-            end
-            for index, name in ipairs(mapOptions) do
-                local option = makeButton(mapOptionsList, name,
-                    UDim2.new(), UDim2.new(1, -2, 0, 26), { Background = C.PANEL, TextSize = 9, ZIndex = 41 })
-                option.LayoutOrder = index
-                option.Activated:Connect(function()
-                    selectedMapName = name
-                    mapDropdownButton.Text = name .. "   ▼"
-                    mapOptionsList.Visible = false
-                    saveAutoTeleSelection()
-                    setStatus("Da chon map: " .. name, C.GREEN)
-                end)
-            end
-        end
-        refreshMapOptions(false) -- fast initial list; defer live-game scan until user opens it
-        mapDropdownButton.Activated:Connect(function()
-            mapOptionsList.Visible = not mapOptionsList.Visible
-            if mapOptionsList.Visible then refreshMapOptions(true) end
-        end)
-        mapRefreshButton.Activated:Connect(function()
-            refreshMapOptions()
-            setStatus("Da quet lai danh sach map dang hien thi. Neu map picker chua mo, hay mo no roi Refresh.", C.ACCENT)
-        end)
-
-        makeLabel(obbyPanel, "DIFFICULTY (API)", UDim2.new(0, 14, 0, 242), UDim2.new(1, -28, 0, 18),
-            { TextSize = 9, Color = C.DIM })
-        local difficultyDropdownButton = makeButton(obbyPanel, getDifficultyName(selectedDifficultyId) .. "   ▼",
-            UDim2.new(0, 14, 0, 262), UDim2.new(1, -28, 0, 30), { Background = C.BUTTON, TextSize = 9 })
-        local difficultyOptionsList = newInstance("ScrollingFrame", {
-            Position = UDim2.new(0, 14, 0, 294), Size = UDim2.new(1, -28, 0, 115),
-            BackgroundColor3 = C.INPUT, BorderSizePixel = 0, Visible = false,
-            ScrollBarThickness = 3, ScrollBarImageColor3 = C.ACCENT,
-            CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y,
-            Active = true, ScrollingEnabled = true, ZIndex = 40,
-        }, obbyPanel)
-        addCorner(difficultyOptionsList, 6)
-        newInstance("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }, difficultyOptionsList)
-        for index, item in ipairs(difficultyOptions) do
-            local option = makeButton(difficultyOptionsList, item.Name .. "  (" .. item.Id .. ")",
-                UDim2.new(), UDim2.new(1, -2, 0, 25), { Background = C.PANEL, TextSize = 9, ZIndex = 41 })
-            option.LayoutOrder = index
-            option.Activated:Connect(function()
-                selectedDifficultyId = item.Id
-                difficultyDropdownButton.Text = item.Name .. "   ▼"
-                difficultyOptionsList.Visible = false
-                AutoTeleConfig.DifficultyLevel = item.Level
-                AutoTeleConfig.MainToggles.DifficultyLevel = item.Level
-                saveAutoTeleSelection()
-                setStatus("Da chon API difficulty: " .. item.Id, C.GREEN)
-            end)
-        end
-        local modeOptionsList
-        difficultyDropdownButton.Activated:Connect(function()
-            difficultyOptionsList.Visible = not difficultyOptionsList.Visible
-            if difficultyOptionsList.Visible and modeOptionsList then modeOptionsList.Visible = false end
-        end)
-
-        makeLabel(obbyPanel, "GAME MODE (SEASONAL)", UDim2.new(0, 14, 0, 300), UDim2.new(1, -28, 0, 16),
-            { TextSize = 9, Color = C.DIM })
-        local selectedGameMode = AutoTeleConfig.GameMode == "Classic" and "Classic" or "Elf Mode"
-        local modeDropdownButton = makeButton(obbyPanel, selectedGameMode .. "   ▼",
-            UDim2.new(0, 14, 0, 318), UDim2.new(1, -28, 0, 28),
-            { Background = C.BUTTON, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left })
-        modeDropdownButton.TextXAlignment = Enum.TextXAlignment.Left
-        newInstance("UIPadding", { PaddingLeft = UDim.new(0, 8) }, modeDropdownButton)
-        modeOptionsList = newInstance("Frame", {
-            Position = UDim2.new(0, 14, 0, 348), Size = UDim2.new(1, -28, 0, 58),
-            BackgroundColor3 = C.INPUT, BorderSizePixel = 0, Visible = false, ZIndex = 45,
-        }, obbyPanel)
-        addCorner(modeOptionsList, 6)
-        for index, modeName in ipairs({ "Classic", "Elf Mode" }) do
-            local modeOption = makeButton(modeOptionsList, modeName,
-                UDim2.new(0, 3, 0, 3 + (index - 1) * 27), UDim2.new(1, -6, 0, 24),
-                { Background = C.PANEL, TextSize = 9, ZIndex = 46 })
-            modeOption.Activated:Connect(function()
-                selectedGameMode = modeName
-                AutoTeleConfig.GameMode = modeName
-                modeDropdownButton.Text = modeName .. "   ▼"
-                modeOptionsList.Visible = false
-                saveAutoTeleConfig()
-                setStatus("Da chon Game Mode: " .. modeName, C.GREEN)
-            end)
-        end
-        modeDropdownButton.Activated:Connect(function()
-            modeOptionsList.Visible = not modeOptionsList.Visible
-            if modeOptionsList.Visible then difficultyOptionsList.Visible = false end
-        end)
-
-        makeLabel(obbyPanel, "CLASSIC BOOTH CAPACITY", UDim2.new(0, 14, 0, 418), UDim2.new(1, -28, 0, 18),
-            { TextSize = 9, Color = C.DIM })
-        local boothButtons = {}
-        local function refreshBoothButtons()
-            for index, button in ipairs(boothButtons) do
-                local saved = getBoothCFrame(index) ~= nil
-                button.Text = tostring(index) .. " PLAYER" .. (saved and "  ✓" or "  •")
-                button.BackgroundColor3 = selectedBoothNumber == index and C.GREEN_DARK or C.BUTTON
-                button.TextColor3 = selectedBoothNumber == index and C.GREEN or C.TEXT
-            end
-        end
-        for index = 1, 4 do
-            local boothButton = makeButton(obbyPanel, tostring(index) .. " PLAYER",
-                UDim2.new((index - 1) * 0.25, 14, 0, 442), UDim2.new(0.25, -18, 0, 30),
-                { Background = C.BUTTON, TextSize = 8 })
-            boothButtons[index] = boothButton
-            boothButton.Activated:Connect(function()
-                selectedBoothNumber = index
-                saveAutoTeleSelection()
-                refreshBoothButtons()
-                setStatus("Da chon buong Classic " .. tostring(index) .. " nguoi.", C.GREEN)
-            end)
-        end
-        refreshBoothButtons()
-        local autoTeleSetter, getAutoTele
-        autoTeleSetter, getAutoTele = makeToggle(obbyPanel, "AUTO TELE / AUTO QUEUE",
-            UDim2.new(0, 14, 0, 482), function(enabled)
-                if callbacks.onAutoTeleChanged then
-                    local ok, message = callbacks.onAutoTeleChanged(enabled)
-                    if not ok then return false, message end
-                else
-                    return false, "Auto Tele controller chua duoc khoi tao."
-                end
-                return true, enabled and "Auto Tele da bat." or "Auto Tele da tat."
-            end)
-        autoTeleSetter(AutoTeleConfig.Enabled and AutoTeleConfig.AutoRestoreSettings, true)
-        local autoTeleStatusLabel = makeLabel(obbyPanel, "Status: " .. (AutoTeleConfig.Enabled and AutoTeleConfig.AutoRestoreSettings and "RESTORE PENDING" or "OFF"),
-            UDim2.new(0, 14, 0, 515), UDim2.new(1, -28, 0, 18), { TextSize = 8, Color = C.DIM })
-
-        local autoReturnSetter, getAutoReturnLobby
-        autoReturnSetter, getAutoReturnLobby = makeToggle(obbyPanel, "AUTO RETURN LOBBY AFTER TARGET MATCHES",
-            UDim2.new(0, 14, 0, 548), function(enabled)
-                if callbacks and callbacks.onAutoReturnLobbyChanged then
-                    return callbacks.onAutoReturnLobbyChanged(enabled)
-                end
-                return false, "Auto Return Lobby controller chua san sang."
-            end)
-        autoReturnSetter(AutoTeleConfig.AutoReturnLobbyEnabled and AutoTeleConfig.AutoRestoreSettings, true)
-        makeLabel(obbyPanel, "MATCHES BEFORE RETURN LOBBY", UDim2.new(0, 14, 0, 581),
-            UDim2.new(1, -28, 0, 17), { TextSize = 9, Color = C.DIM })
-        local targetMatchesBox = makeTextBox(obbyPanel, "1",
-            UDim2.new(0, 55, 0, 601), UDim2.new(1, -110, 0, 28))
-        targetMatchesBox.Text = tostring(AutoTeleConfig.MatchesBeforeReturnLobby or 1)
-        targetMatchesBox:SetAttribute("ChenFuWeiNoLocalize", true)
-        local targetMinusButton = makeButton(obbyPanel, "−", UDim2.new(0, 14, 0, 601),
-            UDim2.new(0, 34, 0, 28), { Background = C.BUTTON, TextSize = 15 })
-        local targetPlusButton = makeButton(obbyPanel, "+", UDim2.new(1, -48, 0, 601),
-            UDim2.new(0, 34, 0, 28), { Background = C.BUTTON, TextSize = 15 })
-        local completedMatchesLabel = makeLabel(obbyPanel, "Completed Matches: " .. tostring(AutoTeleConfig.CompletedMatches or 0)
-            .. "/" .. tostring(AutoTeleConfig.MatchesBeforeReturnLobby or 1),
-            UDim2.new(0, 14, 0, 635), UDim2.new(1, -28, 0, 18), { TextSize = 9, Color = C.DIM })
-        local autoReturnStatusLabel = makeLabel(obbyPanel, "Status: " .. (AutoTeleConfig.AutoReturnLobbyEnabled and AutoTeleConfig.AutoRestoreSettings and "WAITING" or "OFF"),
-            UDim2.new(0, 14, 0, 655), UDim2.new(1, -28, 0, 18), { TextSize = 8, Color = C.DIM })
-
-        local function commitTargetMatches(value)
-            local number = tonumber(value)
-            if not number then
-                targetMatchesBox.Text = tostring(AutoTeleConfig.MatchesBeforeReturnLobby or 1)
-                return false, "Target Matches phai la mot so nguyen."
-            end
-            number = math.clamp(math.floor(number), 1, 999)
-            targetMatchesBox.Text = tostring(number)
-            if callbacks and callbacks.onMatchesBeforeReturnLobbyChanged then
-                local ok, message = callbacks.onMatchesBeforeReturnLobbyChanged(number)
-                if not ok then targetMatchesBox.Text = tostring(AutoTeleConfig.MatchesBeforeReturnLobby or 1) end
-                return ok, message
-            end
-            targetMatchesBox.Text = tostring(AutoTeleConfig.MatchesBeforeReturnLobby or 1)
-            return false, "Match counter controller chua san sang."
-        end
-        targetMatchesBox.FocusLost:Connect(function()
-            commitTargetMatches(targetMatchesBox.Text)
-        end)
-        targetMinusButton.Activated:Connect(function()
-            commitTargetMatches((tonumber(targetMatchesBox.Text) or 1) - 1)
-        end)
-        targetPlusButton.Activated:Connect(function()
-            commitTargetMatches((tonumber(targetMatchesBox.Text) or 1) + 1)
-        end)
-
-        self._api.setAutoTeleStatus = function(message, ok)
-            if autoTeleStatusLabel and autoTeleStatusLabel.Parent then
-                autoTeleStatusLabel.Text = "Status: " .. tostring(message or "")
-                autoTeleStatusLabel.TextColor3 = ok == false and C.RED or (ok == true and C.GREEN or C.DIM)
-            end
-        end
-        self._api.refreshBoothPositionStatus = refreshBoothPositionStatus
-        self._api.setAutoTeleUI = function(enabled, silent)
-            autoTeleSetter(enabled == true, silent == true)
-        end
-        self._api.setAutoReturnLobbyUI = function(enabled, silent)
-            autoReturnSetter(enabled == true, silent == true)
-        end
-        self._api.setMatchTargetUI = function(target, completed)
-            target = math.clamp(math.floor(tonumber(target) or 1), 1, 999)
-            completed = math.max(0, math.floor(tonumber(completed) or 0))
-            targetMatchesBox.Text = tostring(target)
-            completedMatchesLabel.Text = string.format("Completed Matches: %d/%d", completed, target)
-        end
-        self._api.setAutoReturnStatus = function(message, ok)
-            autoReturnStatusLabel.Text = "Status: " .. tostring(message or "")
-            autoReturnStatusLabel.TextColor3 = ok == false and C.RED or (ok == true and C.GREEN or C.DIM)
-        end
-        self._api.setAutoRestoreGUIUI = function(enabled, silent)
-            autoRestoreGUISetter(enabled == true, silent == true)
-        end
-        self._api.setAutoRestoreSettingsUI = function(enabled, silent)
-            autoRestoreSettingsSetter(enabled == true, silent == true)
-        end
-        self._api.setMainDifficultyLevel = function(level)
-            level = math.clamp(math.floor(tonumber(level) or 2), 1, 7)
-            selectedDifficultyLevel = level
-            AutoTeleConfig.DifficultyLevel = level
-            AutoTeleConfig.MainToggles.DifficultyLevel = level
-            difficultyButton.Text = difficultyNames[level] .. "   ▼"
-            for _, item in ipairs(difficultyOptions) do
-                if item.Level == level then
-                    selectedDifficultyId = item.Id
-                    difficultyDropdownButton.Text = item.Name .. "   ▼"
-                    break
-                end
-            end
-            saveAutoTeleSelection()
-        end
-        self._api.setMainToggleUI = function(name, enabled, silent)
-            if name == "MacroPlay" then
-                if self._api.setMacroPlayUI then self._api.setMacroPlayUI(enabled == true, silent == true) end
-                return
-            end
-            local setters = {
-                AutoDifficulty = autoDifficultySetter,
-                AutoPlayAgain = autoPlayAgainSetter,
-                AutoSkip = autoSkipSetter,
-                AutoAbility = autoAbilitySetter,
-                AntiAFK = antiAfkSetter,
-            }
-            local setter = setters[name]
-            if setter then setter(enabled == true, silent == true) end
-        end
-        self._api.restoreMainToggles = function(settings)
-            settings = type(settings) == "table" and settings or {}
-            local level = math.clamp(tonumber(settings.DifficultyLevel or settings.AutoDifficultyLevel) or AutoTeleConfig.MainToggles.DifficultyLevel or 2, 1, 7)
-            self._api.setMainDifficultyLevel(level)
-            -- Restore only toggles explicitly saved ON. Macro Play arms its existing
-            -- next-match watcher; it does not execute actions while the player is in Lobby.
-            local fields = { "AutoDifficulty", "AutoSkip", "AutoAbility", "AutoPlayAgain", "AntiAFK", "MacroPlay" }
-            for _, name in ipairs(fields) do
-                local enabled = settings[name] == true
-                self._api.setMainToggleUI(name, enabled, true)
-                local callbackByName = {
-                    AutoDifficulty = callbacks.onAutoDifficultyChanged,
-                    AutoSkip = callbacks.onAutoSkipChanged,
-                    AutoAbility = callbacks.onAutoAbilityChanged,
-                    AutoPlayAgain = callbacks.onAutoPlayAgainChanged,
-                    AntiAFK = callbacks.onAntiAFKChanged,
-                    MacroPlay = callbacks.onMacroPlayChanged,
-                }
-                local callback = callbackByName[name]
-                if callback then
-                    local ok, message = callback(enabled)
-                    if ok == false then
-                        self._api.setMainToggleUI(name, false, true)
-                        saveMainToggle(name, false)
-                        warn("[DUY Restore] " .. name .. ": " .. tostring(message))
-                    end
-                end
-            end
-            if callbacks.onAutoReturnLobbyChanged then
-                local returnOK, returnMessage = callbacks.onAutoReturnLobbyChanged(AutoTeleConfig.AutoReturnLobbyEnabled)
-                self._api.setAutoReturnLobbyUI(returnOK and AutoTeleConfig.AutoReturnLobbyEnabled or false, true)
-                if not returnOK then warn("[DUY Restore] AutoReturnLobby: " .. tostring(returnMessage)) end
-            end
-        end
-        end -- FIX: het khoi OBBY
 
         local function refreshAdaptivePanelLayout()
             if not window or not window.Parent then return end
@@ -5932,26 +5275,26 @@ do
             end
 
             compactInfoLayout = narrow
-            -- INFO chứa Setting cao hơn viewport; luôn cuộn nội dung bên trong,
-            -- không kéo cửa sổ khi người dùng vuốt trong menu.
-            infoScroll.CanvasSize = UDim2.new(0, 0, 0, 800)
-            infoScroll.ScrollingEnabled, infoScroll.Active = true, true
             if narrow then
+                infoScroll.CanvasSize = UDim2.new(0, 0, 0, 545)
+                infoScroll.ScrollingEnabled, infoScroll.Active = true, true
                 infoPanel.Position = UDim2.new(0, 10, 0, 10)
                 infoPanel.Size = UDim2.new(1, -20, 0, 150)
                 infoText.Size = UDim2.new(1, -28, 0, 70)
                 infoDisclaimer.Position = UDim2.new(0, 14, 0, 120)
                 infoDisclaimer.Size = UDim2.new(1, -28, 0, 24)
                 settingPanel.Position = UDim2.new(0, 10, 0, 170)
-                settingPanel.Size = UDim2.new(1, -20, 0, 560)
+                settingPanel.Size = UDim2.new(1, -20, 0, 360)
             else
+                infoScroll.CanvasSize = UDim2.new(0, 0, 1, 0)
+                infoScroll.ScrollingEnabled, infoScroll.Active = false, false
                 infoPanel.Position = UDim2.new(0, 10, 0, 12)
                 infoPanel.Size = UDim2.new(0.43, -16, 1, -24)
                 infoText.Size = UDim2.new(1, -28, 0, 190)
                 infoDisclaimer.Position = UDim2.new(0, 14, 0, 250)
                 infoDisclaimer.Size = UDim2.new(1, -28, 0, 42)
                 settingPanel.Position = UDim2.new(0.44, 2, 0, 12)
-                settingPanel.Size = UDim2.new(0.56, -14, 0, 560)
+                settingPanel.Size = UDim2.new(0.56, -14, 1, -24)
             end
         end
         local adaptiveLayoutConnection = window:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
@@ -5959,6 +5302,55 @@ do
         end)
         table.insert(self._connections, adaptiveLayoutConnection)
         task.defer(refreshAdaptivePanelLayout)
+
+        -- ============================================================
+        -- TAB SETTING: SAVE / RESTORE CURRENT CONFIGURATION
+        -- ============================================================
+        local savedSettingsTab = tabFrames[7]
+        local savedSettingsPanel = newInstance("Frame", {
+            Position = UDim2.new(0, 12, 0, 12),
+            Size = UDim2.new(1, -24, 0, 250),
+            BackgroundColor3 = C.PANEL,
+            BorderSizePixel = 0,
+        }, savedSettingsTab)
+        addCorner(savedSettingsPanel, 11)
+        addStroke(savedSettingsPanel, Color3.fromRGB(57, 78, 110), 1)
+        makeLabel(savedSettingsPanel, "SAVE CURRENT SETTINGS", UDim2.new(0, 14, 0, 12), UDim2.new(1, -28, 0, 22), {
+            Font = Enum.Font.GothamBold, TextSize = 12, Color = C.ACCENT,
+        })
+        makeLabel(savedSettingsPanel, "Lưu trạng thái bật/tắt và các giá trị đã chỉnh. Script sẽ tự nạp lại file này ở lần chạy tiếp theo.",
+            UDim2.new(0, 14, 0, 42), UDim2.new(1, -28, 0, 42), {
+                TextSize = 9, Color = C.DIM, Wrapped = true, YAlign = Enum.TextYAlignment.Top,
+            })
+        local saveCurrentSettingsButton = makeButton(savedSettingsPanel, "SAVE CURRENT SETTINGS",
+            UDim2.new(0, 14, 0, 98), UDim2.new(1, -28, 0, 34), { Background = C.GREEN_DARK, TextSize = 10 })
+        local restoreSettingsButton = makeButton(savedSettingsPanel, "RESTORE SAVED SETTINGS",
+            UDim2.new(0, 14, 0, 140), UDim2.new(1, -28, 0, 34), { Background = C.BUTTON, TextSize = 10 })
+        local savedSettingsStatus = makeLabel(savedSettingsPanel, "Settings: chưa lưu",
+            UDim2.new(0, 14, 0, 184), UDim2.new(1, -28, 0, 38), { TextSize = 9, Color = C.DIM, Wrapped = true })
+        saveCurrentSettingsButton.Activated:Connect(function()
+            local ok, message = self._api.saveSettingsSnapshot()
+            savedSettingsStatus.Text = "Settings: " .. tostring(message)
+            savedSettingsStatus.TextColor3 = ok and C.GREEN or C.YELLOW
+        end)
+        restoreSettingsButton.Activated:Connect(function()
+            if type(readfile) ~= "function" then
+                savedSettingsStatus.Text = "Settings: Executor không hỗ trợ readfile."
+                savedSettingsStatus.TextColor3 = C.YELLOW
+                return
+            end
+            local readOK, raw = pcall(readfile, CONFIG.SETTINGS_FILE)
+            local decodeOK, decoded = false, nil
+            if readOK and type(raw) == "string" then decodeOK, decoded = pcall(function() return HttpService:JSONDecode(raw) end) end
+            if not decodeOK or type(decoded) ~= "table" then
+                savedSettingsStatus.Text = "Settings: chưa có file lưu hợp lệ."
+                savedSettingsStatus.TextColor3 = C.YELLOW
+                return
+            end
+            local ok, message = self._api.applySettingsSnapshot(decoded)
+            savedSettingsStatus.Text = "Settings: " .. tostring(message)
+            savedSettingsStatus.TextColor3 = ok and C.GREEN or C.YELLOW
+        end)
 
         -- Lan dau chay tren moi bo luu tru cuc bo: hoi chon executor truoc khi thao tac.
         if not deviceProfile.Executor or deviceProfile.Executor == "Chưa chọn" or deviceProfile.Executor == "Not selected" then
@@ -6014,28 +5406,6 @@ do
         return self._api
     end
 
-    function GUI:Open()
-        local screen = self._screen
-        if not screen then
-            screen = PlayerGui:FindFirstChild("ChenFuWei")
-            if screen and screen:IsA("ScreenGui") then self._screen = screen end
-        end
-        if not screen then
-            warn("[DUY GUI] Open() called before GUI:Build() created ScreenGui.")
-            return false, "GUI chua duoc Build."
-        end
-        if not screen.Parent then screen.Parent = PlayerGui end
-        screen.Enabled = true
-        screen.DisplayOrder = 1000000
-        local window = self._window or screen:FindFirstChild("MainWindow")
-        if window and window:IsA("GuiObject") then
-            self._window = window
-            window.Visible = true
-        end
-        if self._logo and self._logo.Parent then self._logo.Visible = false end
-        return true, "GUI opened."
-    end
-
     function GUI:Destroy()
         for _, connection in ipairs(self._connections) do
             pcall(function() connection:Disconnect() end)
@@ -6045,16 +5415,13 @@ do
             self._screen:Destroy()
             self._screen = nil
         end
-        self._window = nil
-        self._logo = nil
     end
 end
 
 -- ============================================================
 -- MAIN CONTROLLER / CALLBACKS
 -- ============================================================
-local autoFollowEnabled = false -- actual movement/tracking is active only during a confirmed match
-local autoFollowRequested = false -- user preference retained while Lobby / between matches
+local autoFollowEnabled = false
 local autoPlayScannerEnabled = false -- legacy compatibility; no UI toggle in V2.6
 local api = nil
 local matchStartToastNotified = setmetatable({}, { __mode = "k" })
@@ -6135,47 +5502,31 @@ end
 
 local speedMode = "NORMAL"
 local function setAutoFollow(enabled)
-    enabled = enabled == true
-    autoFollowRequested = enabled
-    if enabled then
+    autoFollowEnabled = enabled == true
+    if autoFollowEnabled then
         if not MapManager:IsReady() then
-            autoFollowRequested = false
             autoFollowEnabled = false
             if api then
                 api.setFollowUI(false, true)
                 api.setStatus("Can SET SPAWN, SET DEST va RECORD ROUTE truoc.", Color3.fromRGB(225, 172, 66))
             end
-            SaveManager:UpdateActiveSettings({ AutoFollow = false })
             return false
         end
 
-        local matchConfirmed = MatchLifecycleController and MatchLifecycleController.State == "IN_MATCH"
-        if not matchConfirmed then
-            autoFollowEnabled = false
-            MovementController:Stop()
-            TargetSelector:Clear()
-            SaveManager:UpdateActiveSettings({ AutoFollow = true })
-            if api then
-                api.setFollowUI(true, true)
-                api.setStatus("Auto Follow đã lưu ON; sẽ hoạt động khi trận thực sự bắt đầu.", Color3.fromRGB(91, 169, 255))
-            end
-            return true
-        end
-
-        autoFollowEnabled = true
         MovementController:Start(
             function() return TargetSelector:Get() end,
             function() return MapManager:GetDestination() end,
             function() return speedMode end
         )
-        if syncManualMovementPause then syncManualMovementPause() end
+        if syncManualMovementPause then
+            syncManualMovementPause()
+        end
     else
-        autoFollowEnabled = false
         MovementController:Stop()
         TargetSelector:Clear()
     end
 
-    SaveManager:UpdateActiveSettings({ AutoFollow = autoFollowRequested })
+    SaveManager:UpdateActiveSettings({ AutoFollow = autoFollowEnabled })
     return true
 end
 
@@ -7350,9 +6701,8 @@ function MatchStatsTracker:StartSession()
         MatchScanner._onReport = function(scannerReport)
             local current = MatchStatsTracker.Current
             if current and current.Context then
-                local reason = "MatchScanner: " .. tostring(scannerReport and scannerReport.Result or "terminal")
-                if MatchLifecycleController then MatchLifecycleController:OnScannerResult(current.Context, scannerReport) end
-                MatchStatsTracker:Finish(current.Context, reason)
+                MatchStatsTracker:Finish(current.Context,
+                    "MatchScanner: " .. tostring(scannerReport and scannerReport.Result or "terminal"))
             end
         end
         if not MatchScanner._active then
@@ -7371,9 +6721,9 @@ end
 function MatchStatsTracker:Begin(ctx)
     if not self.Enabled or not ctx then return false end
     if self.Current and self.Current.Context == ctx then return true end
-    -- A replaced Context is not evidence that the previous match finished.
-    -- Do not emit a false/UNKNOWN match report for a teleport or re-initialization.
-    if self.Current and self.Current.Context then self.Current = nil end
+    if self.Current and self.Current.Context then
+        self:Finish(self.Current.Context, "Context changed before terminal signal")
+    end
     self.MatchNumber += 1
     local startStamp = tonumber(ctx:GetAttribute("GameStartTime")) or 0
     self.Current = {
@@ -7381,7 +6731,6 @@ function MatchStatsTracker:Begin(ctx)
         MatchNumber = self.MatchNumber,
         StartedAt = os.clock(),
         StartStamp = startStamp,
-        ScannerTokenAtStart = MatchScanner and tonumber(MatchScanner._terminalToken) or 0,
         Before = readMatchAccountStats(),
     }
     return true
@@ -7444,17 +6793,10 @@ function MatchStatsTracker:Tick()
     local current = self.Current
     local ctx = current and current.Context
     if not ctx then return end
-    local startStamp = tonumber(ctx:GetAttribute("GameStartTime")) or 0
     local endStamp = tonumber(ctx:GetAttribute("GameEndTime")) or 0
-    if startStamp > 0 and endStamp > startStamp then
-        self:Finish(ctx, "GameEndTime")
-        return
-    end
-    local scannerResult = MatchScanner and MatchScanner.Result
-    local scannerToken = MatchScanner and tonumber(MatchScanner._terminalToken) or 0
-    if (scannerResult == "WIN (VICTORY)" or scannerResult == "LOSS (DEFEAT)")
-        and scannerToken > (tonumber(current.ScannerTokenAtStart) or 0) then
-        self:Finish(ctx, "MatchScanner: " .. tostring(scannerResult))
+    local baseHP = tonumber(ctx:GetAttribute("BaseHP_1"))
+    if endStamp > 0 or (baseHP ~= nil and baseHP <= 0) or not ctx.Parent then
+        self:Finish(ctx, endStamp > 0 and "GameEndTime" or (not ctx.Parent and "Context removed" or "BaseHP_1"))
     end
 end
 
@@ -7561,14 +6903,11 @@ function AutoAbilityController:Start()
                 or tonumber(workspace:GetAttribute("TickSpeed")) or 1
             self.Clock += dt * math.clamp(speed, 0, 5)
             self.LastTick = now
-            local lifecycleMatchActive = MatchLifecycleController
-                and MatchLifecycleController.State == "IN_MATCH"
-                and MatchLifecycleController.ActiveContext == ctx
-            if lifecycleMatchActive and (self.Enabled or MacroEngine.Playing) and now - self.LastScan >= 1.0 then
+            if (self.Enabled or MacroEngine.Playing) and now - self.LastScan >= 1.0 then
                 self.LastScan = now
                 self:_scanTowers()
             end
-            if self.Enabled and lifecycleMatchActive then
+            if self.Enabled then
                 local endTime = tonumber(ctx and ctx:GetAttribute("GameEndTime")) or 0
                 local started = tonumber(ctx and ctx:GetAttribute("GameStartTime")) or 0
                 if started > 0 and endTime <= 0 then
@@ -8895,7 +8234,6 @@ end
 
 function MacroEngine:_onMacroMatchEnded(ctx, reason)
     if not ctx then return end
-    if MatchLifecycleController then MatchLifecycleController:OnMatchEndEvidence(ctx, reason or "MacroEngine watcher", false) end
     if self._autoRepeatArmed and self._playOriginContext == ctx then
         self._playOriginEnded = true
         task.defer(function()
@@ -11557,11 +10895,6 @@ end
 function MacroEngine:_onNewMatchStarted(ctx)
     if not self._autoRepeatArmed or not self._waitingNextMatch or self.Playing then return end
     if not isMacroMatchActive(ctx) then return end
-    if MatchLifecycleController then
-        if MatchLifecycleController.State == "RETURNING_TO_LOBBY" then return end
-        local accepted = MatchLifecycleController:OnMatchStarted(ctx, "MacroEngine watcher")
-        if not accepted or not MatchLifecycleController:IsContextActive(ctx) then return end
-    end
     local startStamp = getMacroStartStamp(ctx)
     local origin = self._playOriginContext
     if origin then
@@ -11589,26 +10922,11 @@ function MacroEngine:_onNewMatchStarted(ctx)
     end)
 end
 
-function MacroEngine:_queueAutoRestart(ctx, allowBaseZero, lifecycleAlreadyProcessed)
-    if not self.AutoPlayAgainEnabled or not ctx then return end
+function MacroEngine:_queueAutoRestart(ctx, allowBaseZero)
+    if not self.AutoPlayAgainEnabled or not ctx or self._restartRequested[ctx] then return end
     local endTime = tonumber(ctx:GetAttribute("GameEndTime")) or 0
     local baseHP = tonumber(ctx:GetAttribute("BaseHP_1"))
     if endTime <= 0 and not (allowBaseZero and baseHP and baseHP <= 0) then return end
-
-    if MatchLifecycleController and MatchLifecycleController.AutoReturnEnabled then
-        if not lifecycleAlreadyProcessed and MatchLifecycleController:IsContextActive(ctx) then
-            MatchLifecycleController:OnMatchEndEvidence(ctx, "AutoPlayAgain terminal signal", true)
-        end
-        if MatchLifecycleController.State ~= "MATCH_ENDED"
-            or MatchLifecycleController.ActiveContext ~= ctx then
-            return -- historical/stale Context or an unconfirmed BaseHP-only signal
-        end
-    end
-    if MatchLifecycleController and MatchLifecycleController:ShouldSuppressAutoPlayAgain(ctx) then
-        if api then api.setMacroStatus("Da du so tran. Auto Play Again nhuong quyen cho Auto Return Lobby.", true) end
-        return
-    end
-    if self._restartRequested[ctx] then return end
     self._restartRequested[ctx] = true
 
     -- Match lifecycle cleanup is independent of the optional RestartGame request.
@@ -11637,24 +10955,11 @@ function MacroEngine:_queueAutoRestart(ctx, allowBaseZero, lifecycleAlreadyProce
     if api then api.setMacroStatus("Đã phát hiện màn kết quả. Đang gửi Play Again...", true) end
     task.delay(1, function()
         if destroyed or not self.AutoPlayAgainEnabled then self._restartBusy = false; return end
-        if MatchLifecycleController and MatchLifecycleController.AutoReturnEnabled
-            and (MatchLifecycleController.State ~= "MATCH_ENDED"
-                or MatchLifecycleController.ActiveContext ~= ctx
-                or MatchLifecycleController:ShouldSuppressAutoPlayAgain(ctx)) then
-            self._restartBusy = false
-            return
-        end
         local oldStart = tonumber(ctx:GetAttribute("GameStartTime")) or 0
         local lastError = "Server chưa phản hồi trận mới."
         local restarted = false
         for attempt = 1, 3 do
             if destroyed or not self.AutoPlayAgainEnabled then break end
-            if MatchLifecycleController and MatchLifecycleController.AutoReturnEnabled
-                and (MatchLifecycleController.State ~= "MATCH_ENDED"
-                    or MatchLifecycleController.ActiveContext ~= ctx
-                    or MatchLifecycleController:ShouldSuppressAutoPlayAgain(ctx)) then
-                break
-            end
             local callOK, response = pcall(function()
                 -- GTD 1.76+: RestartGame nhận (Context, false); context nil thì gọi không tham số.
                 if ctx and ctx.Parent then
@@ -11765,35 +11070,37 @@ function MacroEngine:SetAutoPlayAgain(enabled)
         end))
     end
 
-    if not (MatchLifecycleController and MatchLifecycleController.AutoReturnEnabled) then
-        -- Preserve the original Auto Play Again behaviour when Auto Return Lobby is OFF.
-        local activeContext = getMacroContext()
-        if not (activeContext and (tonumber(activeContext:GetAttribute("GameEndTime")) or 0) > 0) then
-            if contexts then
-                local latestEnded, latestScore = nil, -math.huge
-                for _, ctx in ipairs(contexts:GetChildren()) do
-                    if (tonumber(ctx:GetAttribute("GameEndTime")) or 0) > 0 then
-                        local score = tonumber(ctx.Name:match("(%d+)$")) or 0
-                        if score > latestScore then latestEnded, latestScore = ctx, score end
-                    end
-                end
-                activeContext = latestEnded
+    local activeContext = getMacroContext()
+    if not (activeContext and (tonumber(activeContext:GetAttribute("GameEndTime")) or 0) > 0) and contexts then
+        local latestEnded, latestScore = nil, -math.huge
+        for _, ctx in ipairs(contexts:GetChildren()) do
+            if (tonumber(ctx:GetAttribute("GameEndTime")) or 0) > 0 then
+                local score = tonumber(ctx.Name:match("(%d+)$")) or 0
+                if score > latestScore then latestEnded, latestScore = ctx, score end
             end
         end
-        if activeContext then
-            local ended = tonumber(activeContext:GetAttribute("GameEndTime")) or 0
-            local baseHP = tonumber(activeContext:GetAttribute("BaseHP_1"))
-            if ended > 0 then
-                self:_queueAutoRestart(activeContext)
-            elseif baseHP and baseHP <= 0 then
-                self:_queueAutoRestart(activeContext, true)
-            end
+        activeContext = latestEnded
+    end
+    if activeContext then
+        local ended = tonumber(activeContext:GetAttribute("GameEndTime")) or 0
+        local baseHP = tonumber(activeContext:GetAttribute("BaseHP_1"))
+        if ended > 0 then
+            self:_queueAutoRestart(activeContext)
+        elseif baseHP and baseHP <= 0 then
+            self:_queueAutoRestart(activeContext, true)
         end
-    elseif MatchLifecycleController.State == "MATCH_ENDED" and MatchLifecycleController.ActiveContext
-        and not MatchLifecycleController:ShouldSuppressAutoPlayAgain(MatchLifecycleController.ActiveContext) then
-        self:_queueAutoRestart(MatchLifecycleController.ActiveContext, false, true)
     end
     return true, "Auto Play Again đã bật để yêu cầu trận mới. Macro Repeat tự quản lý việc chạy lại khi phát hiện trận mới."
+end
+
+local function isVisibleGui(instance)
+    local node = instance
+    while node and node ~= PlayerGui do
+        if node:IsA("GuiObject") and not node.Visible then return false end
+        if node:IsA("ScreenGui") and not node.Enabled then return false end
+        node = node.Parent
+    end
+    return true
 end
 
 local function isChooseLevelVisible()
@@ -11813,1056 +11120,13 @@ local DIFFICULTY_IDS = {
     [4] = "dif_insane",
     [5] = "dif_impossible",
     [6] = "dif_apocalypse",
-    [7] = "dif_hell", -- ID Hell giu nguyen theo API mapping da co trong script.
+    [7] = "dif_hell", -- ID suy ra tu nhan Hell; can server xac nhan thuc te.
 }
-
--- ============================================================
--- CLASSIC BOOTH AUTO TELE CONTROLLER
--- Su dung vi tri do nguoi dung tu luu + Humanoid:MoveTo/Pathfinding.
--- Khong dung CFrame teleport de di chuyen nhan vat.
--- ============================================================
-local GTD_LOBBY_PLACE_ID = 108533757090220 -- Roblox root place ID for Garden Tower Defense.
-local AutoTeleController = {
-    Enabled = false,
-    Running = false,
-    Status = "OFF",
-    _runToken = 0,
-    _lastEndedContext = nil,
-    _lastMapAttempt = 0,
-    _lastMoveAttempt = 0,
-    _reloadQueued = false,
-}
-
--- TeleportInitFailed/timeout records failure and preserves the attempt lock; no polling retry.
-pcall(function()
-    AutoTeleController._teleportFailureConnection = TeleportService.TeleportInitFailed:Connect(function(player, teleportResult, errorMessage, placeId)
-        if player ~= LP or (tonumber(placeId) and tonumber(placeId) ~= GTD_LOBBY_PLACE_ID) then return end
-        if destroyed or not MatchLifecycleController
-            or MatchLifecycleController.State ~= "RETURNING_TO_LOBBY" then return end
-        MatchLifecycleController:OnReturnTeleportFailed(
-            "TeleportInitFailed " .. tostring(teleportResult) .. ": " .. tostring(errorMessage))
-    end)
-end)
-
-local function getGTDAPI()
-    local environment = _G
-    if type(getgenv) == "function" then
-        local ok, result = pcall(getgenv)
-        if ok and type(result) == "table" then environment = result end
-    end
-    return type(environment.GTD) == "table" and environment.GTD or nil
-end
-
-local function getQueueOnTeleportFunction()
-    if type(queue_on_teleport) == "function" then return queue_on_teleport end
-    if type(queueonteleport) == "function" then return queueonteleport end
-    if type(syn) == "table" and type(syn.queue_on_teleport) == "function" then return syn.queue_on_teleport end
-    if type(fluxus) == "table" and type(fluxus.queue_on_teleport) == "function" then return fluxus.queue_on_teleport end
-    return nil
-end
-
-function AutoTeleController:QueueMainScriptReload()
-    if not AutoTeleConfig.AutoRestoreGUI then
-        return false, "Auto Reopen GUI dang tat trong Setting."
-    end
-    local url = trim(AutoTeleConfig.LoaderURL)
-    if url == "" or not url:match("^https://") then
-        return false, "Hay nhap va SAVE RAW LOADER URL trong Setting truoc khi teleport."
-    end
-    local queueFunction = getQueueOnTeleportFunction()
-    if type(queueFunction) ~= "function" then
-        return false, "Executor khong co queue_on_teleport; khong the tu mo lai script sau teleport."
-    end
-    local queuedSource = string.format(
-        'task.wait(3); local ok, err = pcall(function() loadstring(game:HttpGet(%q))() end); if not ok then warn("DUY Auto Reopen: " .. tostring(err)) end',
-        url
-    )
-    local ok, err = pcall(queueFunction, queuedSource)
-    if not ok then return false, "Khong queue duoc loader: " .. tostring(err) end
-    self._reloadQueued = true
-    return true, "Da xep lich tu nap lai menu sau teleport."
-end
-
-local function getVisibleButtonText(button)
-    if not button then return "" end
-    if button:IsA("TextButton") then return trim(button.Text) end
-    for _, child in ipairs(button:GetDescendants()) do
-        if child:IsA("TextLabel") or child:IsA("TextButton") then
-            local value = trim(child.Text)
-            if value ~= "" then return value end
-        end
-    end
-    return ""
-end
-
-local function extractMapIdFromGuiObject(object)
-    local node = object
-    for _ = 1, 6 do
-        if not node or node == PlayerGui then break end
-        for _, attributeName in ipairs({ "MapId", "MapID", "mapId", "map_id", "Id", "ID" }) do
-            local value = node:GetAttribute(attributeName)
-            if type(value) == "string" and value:match("^map_[%w_]+$") then return value end
-        end
-        local nodeName = tostring(node.Name or "")
-        if nodeName:match("^map_[%w_]+$") then return nodeName end
-        node = node.Parent
-    end
-    return nil
-end
-
-local function findVisibleButtonByText(targetText, contains)
-    local wanted = string.lower(trim(targetText))
-    for _, object in ipairs(PlayerGui:GetDescendants()) do
-        if not isOwnedSystemGui(object) and object:IsA("GuiButton") and isVisibleGui(object) then
-            local actual = string.lower(getVisibleButtonText(object))
-            local matches = contains and actual:find(wanted, 1, true) ~= nil or actual == wanted
-            if matches then return object end
-        end
-    end
-    return nil
-end
-
-local function findVisibleMapCard(targetText)
-    local wanted = string.lower(trim(targetText))
-    for _, label in ipairs(PlayerGui:GetDescendants()) do
-        if not isOwnedSystemGui(label) and (label:IsA("TextLabel") or label:IsA("TextButton"))
-            and isVisibleGui(label) and string.lower(trim(label.Text or "")) == wanted then
-            if label:IsA("GuiButton") then return label end
-            local node = label.Parent
-            for _ = 1, 7 do
-                if not node or node == PlayerGui or isOwnedSystemGui(node) then break end
-                if node:IsA("GuiButton") and isVisibleGui(node) then return node end
-                node = node.Parent
-            end
-        end
-    end
-    return findVisibleButtonByText(targetText, false)
-end
-
-local function isMapPickerVisible()
-    for _, object in ipairs(PlayerGui:GetDescendants()) do
-        if (object:IsA("TextLabel") or object:IsA("TextButton")) and isVisibleGui(object) then
-            local text = string.lower(trim(object.Text or ""))
-            if text:find("start game", 1, true) or text:find("pick map", 1, true)
-                or text:find("map selection", 1, true) then
-                return true
-            end
-        end
-    end
-    return false
-end
-
-local function isLobbyUiVisible()
-    for _, object in ipairs(PlayerGui:GetDescendants()) do
-        if (object:IsA("TextLabel") or object:IsA("TextButton")) and isVisibleGui(object) then
-            local text = string.lower(trim(object.Text or ""))
-            if text == "classic" or text:find("classic mode", 1, true)
-                or text:find("pick map", 1, true)
-                or text:find("start game", 1, true)
-                or text:find("choose a map", 1, true)
-                or text:find("main lobby", 1, true)
-                or text == "lobby" then
-                return true
-            end
-        end
-    end
-    return false
-end
-
-local function isInsideClassicBooth()
-    local hasLeaveLobby, hasMaxPlayers, hasMapPicker = false, false, isMapPickerVisible()
-    for _, object in ipairs(PlayerGui:GetDescendants()) do
-        if (object:IsA("TextLabel") or object:IsA("TextButton")) and isVisibleGui(object) then
-            local text = string.lower(trim(object.Text or ""))
-            if text:find("leave lobby", 1, true) then hasLeaveLobby = true end
-            if text:find("max players", 1, true) then hasMaxPlayers = true end
-        end
-    end
-    return hasLeaveLobby or hasMaxPlayers or hasMapPicker
-end
-
-local function readVisibleRoomCapacity()
-    for _, object in ipairs(PlayerGui:GetDescendants()) do
-        if (object:IsA("TextLabel") or object:IsA("TextButton")) and isVisibleGui(object) then
-            local text = string.lower(trim(object.Text or ""))
-            local value = text:match("max%s*players?%s*[:%-]?%s*(%d+)")
-                or text:match("players?%s*[:%-]%s*(%d+)")
-            if value then
-                local count = tonumber(value)
-                if count and count >= 1 and count <= 4 then return count end
-            end
-
-            -- Chi chap nhan dang 0/1, 1/2... neu label hoac ancestor co ten lien quan
-            -- den Room/Player/Lobby; bo qua cac bo dem wave/reward nhu 3/2000.
-            local current, maximum = text:match("(%d+)%s*/%s*(%d+)")
-            if current and maximum then
-                local node = object
-                local related = false
-                for _ = 1, 5 do
-                    if not node or node == PlayerGui then break end
-                    local name = string.lower(tostring(node.Name or ""))
-                    if name:find("player", 1, true) or name:find("room", 1, true)
-                        or name:find("lobby", 1, true) or name:find("booth", 1, true) then
-                        related = true
-                        break
-                    end
-                    node = node.Parent
-                end
-                local cap = tonumber(maximum)
-                if related and cap and cap >= 1 and cap <= 4 then return cap end
-            end
-        end
-    end
-    return nil
-end
-
-local function walkToBoothCFrame(targetCFrame, shouldContinue)
-    local humanoid, root = getHumanoid(), getHRP()
-    if not humanoid or not root or humanoid.Health <= 0 then
-        return false, "Nhan vat chua san sang."
-    end
-    local originalWalkSpeed = humanoid.WalkSpeed
-    local function canContinue()
-        if type(shouldContinue) ~= "function" then return true end
-        local ok, result = pcall(shouldContinue)
-        return ok and result == true
-    end
-    local function restore()
-        local currentHumanoid = getHumanoid()
-        if currentHumanoid and currentHumanoid.Parent and currentHumanoid.Health > 0 then
-            pcall(function() currentHumanoid.WalkSpeed = originalWalkSpeed end)
-        end
-        if movementOverrideEvent then pcall(function() movementOverrideEvent:Fire(false) end) end
-    end
-    if movementOverrideEvent then pcall(function() movementOverrideEvent:Fire(true) end) end
-    local reached = false
-    local ok, err = pcall(function()
-        humanoid.WalkSpeed = math.max(originalWalkSpeed, 16) * 10
-        local path
-        local pathOK = pcall(function()
-            path = PathfindingService:CreatePath({ AgentRadius = 2, AgentHeight = 5, AgentCanJump = true })
-            path:ComputeAsync(root.Position, targetCFrame.Position)
-        end)
-        if pathOK and path and path.Status == Enum.PathStatus.Success then
-            local waypoints = path:GetWaypoints()
-            for index = 2, #waypoints do
-                if not canContinue() then break end
-                local waypoint = waypoints[index]
-                humanoid:MoveTo(waypoint.Position)
-                if waypoint.Action == Enum.PathWaypointAction.Jump then humanoid.Jump = true end
-                local startAt, arrived = os.clock(), false
-                local connection = humanoid.MoveToFinished:Connect(function(success) arrived = success end)
-                while canContinue() and os.clock() - startAt < 2.5 do
-                    if (root.Position - waypoint.Position).Magnitude <= 2.5 then arrived = true end
-                    if arrived then break end
-                    task.wait(0.03)
-                end
-                pcall(function() connection:Disconnect() end)
-                if not arrived then break end
-            end
-        end
-        -- Final approach is always checked against the exact saved HumanoidRootPart position.
-        if canContinue() and (root.Position - targetCFrame.Position).Magnitude > 2.25 then
-            humanoid:MoveTo(targetCFrame.Position)
-            local startAt = os.clock()
-            while canContinue() and os.clock() - startAt < 12 do
-                if (root.Position - targetCFrame.Position).Magnitude <= 2.25 then
-                    reached = true
-                    break
-                end
-                task.wait(0.05)
-            end
-        else
-            reached = (root.Position - targetCFrame.Position).Magnitude <= 2.25
-        end
-        -- Do not accept Pathfinding's loose waypoint radius as booth entry.
-        reached = reached or (root.Parent ~= nil and (root.Position - targetCFrame.Position).Magnitude <= 2.25)
-    end)
-    restore()
-    if not ok then return false, "Loi di chuyen vao buong: " .. tostring(err) end
-    return reached, reached and "Da dung dung vi tri buong da luu (<= 2.25 studs)."
-        or "Chua dung dung vi tri buong da luu; se thu lai."
-end
-
-function AutoTeleController:_setStatus(message, ok)
-    self.Status = tostring(message or "")
-    if api and api.setAutoTeleStatus then api.setAutoTeleStatus(self.Status, ok) end
-end
-
-function AutoTeleController:_selectMapAndDifficulty(gtd)
-    local mapName = trim(AutoTeleConfig.SelectedMap)
-    local difficultyId = trim(AutoTeleConfig.DifficultyId)
-    if mapName == "" or difficultyId == "" then
-        return false, "Chua chon Map hoac Difficulty trong tab OBBY."
-    end
-
-    local mapButton = findVisibleMapCard(mapName)
-    local mapId = mapButton and extractMapIdFromGuiObject(mapButton) or nil
-    local selected = false
-
-    -- Prefer the GTD API when the live map card exposes a real map_ ID.
-    if mapId and type(gtd.SelectMap) == "function" then
-        local ok, response = pcall(gtd.SelectMap, mapId, difficultyId)
-        if ok and response ~= false then
-            selected = true
-            self:_setStatus("API da chon " .. mapName .. " / " .. difficultyId .. ".", true)
-        else
-            self:_setStatus("GTD.SelectMap that bai: " .. tostring(response), false)
-        end
-    end
-
-    -- UI fallback: use the visible map card itself; never invent a map ID.
-    if not selected and mapButton then
-        local ok, err = pcall(function() mapButton:Activate() end)
-        if ok then
-            selected = true
-            task.wait(0.35)
-            if type(gtd.SelectDifficulty) == "function" then
-                pcall(gtd.SelectDifficulty, difficultyId)
-            end
-        else
-            return false, "Khong bam duoc map card: " .. tostring(err)
-        end
-    end
-
-    if not selected then
-        return false, "Khong tim thay map card hien thi ten '" .. mapName .. "'. Hay mo bang Pick Map va kiem tra ten map."
-    end
-
-    -- Select the seasonal game mode from the map detail panel. Scan only during this
-    -- one selection transaction; no Heartbeat/RenderStepped scanner is installed.
-    local wantedMode = AutoTeleConfig.GameMode == "Classic" and "classic" or "elf mode"
-    local modeButton = nil
-    for attempt = 1, 20 do
-        modeButton = findVisibleButtonByText(wantedMode, false)
-            or findVisibleButtonByText(wantedMode, true)
-        if modeButton then break end
-        task.wait(0.15)
-    end
-    if modeButton then
-        local modeOK, modeError = pcall(function() modeButton:Activate() end)
-        if not modeOK then return false, "Khong chon duoc Game Mode " .. tostring(AutoTeleConfig.GameMode) .. ": " .. tostring(modeError) end
-        task.wait(0.2)
-    else
-        return false, "Khong tim thay nut mode hien thi " .. tostring(AutoTeleConfig.GameMode) .. " sau khi chon map."
-    end
-
-    -- Some builds require a separate Start Game confirmation after choosing a map.
-    task.wait(0.45)
-    local startButton = nil
-    for attempt = 1, 12 do
-        startButton = findVisibleButtonByText("start game", true)
-        if startButton then break end
-        task.wait(0.15)
-    end
-    if not startButton then
-        return false, "Da chon Map/Mode nhung khong tim thay nut Start Game hien thi; khong danh dau la da gui tran."
-    end
-    local startOK, startError = pcall(function() startButton:Activate() end)
-    if not startOK then return false, "Khong bam duoc Start Game: " .. tostring(startError) end
-
-    -- Keep the existing PlaceDifficultyVote watcher aligned with this tab's API choice.
-    local level = math.clamp(tonumber(AutoTeleConfig.DifficultyLevel) or 2, 1, 7)
-    if api and api.setMainDifficultyLevel then api.setMainDifficultyLevel(level) end
-    self:_setStatus("Da gui lua chon map/difficulty; dang doi game xac nhan va vao tran.", true)
-    return true
-end
-
-function AutoTeleController:_queueReturnToLobby(matchKey)
-    if not MatchLifecycleController or not MatchLifecycleController:CanRequestReturn(matchKey) then
-        return false, "Tu choi Return Lobby: lifecycle chua xac nhan du dieu kien."
-    end
-
-    -- GUI reload is an independent convenience: a bad loader/queue must be reported,
-    -- but it must never cancel an otherwise-qualified Return Lobby request.
-    local reopenWarning = nil
-    if AutoTeleConfig.AutoRestoreGUI then
-        local queued, queueMessage = self:QueueMainScriptReload()
-        if not queued then reopenWarning = tostring(queueMessage) end
-    end
-
-    self:_setStatus("Da xac nhan du so tran. Dang gui yeu cau ve Lobby...", true)
-    local ok, err = pcall(function()
-        TeleportService:Teleport(GTD_LOBBY_PLACE_ID, LP)
-    end)
-    if not ok then
-        self._reloadQueued = false
-        return false, "Teleport ve Lobby loi: " .. tostring(err)
-    end
-    return true, "Da gui yeu cau teleport. Dang cho xac nhan Lobby."
-        .. (reopenWarning and (" · Auto Reopen warning: " .. reopenWarning) or "")
-end
-
-function AutoTeleController:_run(token)
-    self.Running = true
-    local lastMoveAt = 0
-    local lastMapAttemptAt = 0
-    local mapSubmitted = false
-    local gtd = getGTDAPI() or {}
-
-    while self.Enabled and token == self._runToken and not destroyed do
-        local lifecycleState = MatchLifecycleController and MatchLifecycleController.State or "WAITING_FOR_MATCH"
-        local lobbyEvidence = false
-        local shouldCheckLobby = lifecycleState == "LOBBY"
-            or lifecycleState == "WAITING_FOR_MATCH"
-            or lifecycleState == "MATCH_ENDED"
-        if shouldCheckLobby and MatchLifecycleController then
-            lobbyEvidence = MatchLifecycleController:HasLobbyEvidence(gtd)
-        end
-        local savedBoothCFrame = getBoothCFrame(AutoTeleConfig.BoothNumber)
-        local rootNow = getHRP()
-        local standingAtSavedBooth = savedBoothCFrame ~= nil and rootNow ~= nil
-            and (rootNow.Position - savedBoothCFrame.Position).Magnitude <= 2.25
-        -- If the player is physically at the saved booth point and no match is active,
-        -- trust that location as Lobby/booth evidence even if the game's UI loads late.
-        if standingAtSavedBooth and lifecycleState ~= "IN_MATCH"
-            and lifecycleState ~= "RETURNING_TO_LOBBY" then
-            lobbyEvidence = true
-        end
-        local insideBooth = (lifecycleState == "LOBBY" or lobbyEvidence)
-            and (isInsideClassicBooth() or standingAtSavedBooth) or false
-
-        if lifecycleState == "IN_MATCH" then
-            mapSubmitted = false
-            self:_setStatus("Dang trong tran. Auto Tele tam dung cho den khi quay lai Lobby.", true)
-        elseif lifecycleState == "MATCH_ENDED" and lobbyEvidence then
-            mapSubmitted = false
-            MatchLifecycleController:ObserveLobby() -- manual Lobby return; do not issue another teleport
-            self:_setStatus("Da nhan dien Lobby sau tran. Counter duoc giu neu chua dat target.", true)
-        elseif lifecycleState == "MATCH_ENDED" then
-            mapSubmitted = false
-            self:_setStatus("Tran da ket thuc. Auto Return Lobby dang kiem tra moc tran da cai dat.", true)
-        elseif lifecycleState == "RETURNING_TO_LOBBY" then
-            mapSubmitted = false
-            self:_setStatus("Dang cho xac nhan teleport ve Lobby...", true)
-        elseif lifecycleState == "LOBBY" or lobbyEvidence then
-            if MatchLifecycleController and lifecycleState ~= "LOBBY" then
-                MatchLifecycleController:ObserveLobby()
-            end
-            if insideBooth then
-                local observedCapacity = readVisibleRoomCapacity()
-                -- The saved stand point is the authoritative booth-entry proof. Capacity
-                -- labels vary by game build and must not block a valid physical arrival.
-                if not mapSubmitted and os.clock() - lastMapAttemptAt >= 2 then
-                    lastMapAttemptAt = os.clock()
-                    local ok, message = self:_selectMapAndDifficulty(gtd)
-                    if ok then mapSubmitted = true else self:_setStatus(message, false) end
-                end
-            else
-                local boothCFrame = getBoothCFrame(AutoTeleConfig.BoothNumber)
-                if not boothCFrame then
-                    self:_setStatus("Chua luu vi tri buong " .. tostring(AutoTeleConfig.BoothNumber) .. " trong Setting.", false)
-                elseif os.clock() - lastMoveAt >= 1 then
-                    lastMoveAt = os.clock()
-                    self:_setStatus("Dang di den vi tri buong Classic " .. tostring(AutoTeleConfig.BoothNumber) .. " nguoi...", nil)
-                    local reached, message = walkToBoothCFrame(boothCFrame, function()
-                        return self.Enabled and token == self._runToken and not destroyed
-                            and MatchLifecycleController and MatchLifecycleController.State == "LOBBY"
-                    end)
-                    if not reached then self:_setStatus(message, false) end
-                end
-            end
-        else
-            mapSubmitted = false
-            self:_setStatus("Dang doi xac nhan LOBBY hoac IN_MATCH; khong thuc hien di chuyen.", nil)
-        end
-        task.wait(0.7)
-    end
-    self.Running = false
-end
-
-function AutoTeleController:SetEnabled(enabled)
-    enabled = enabled == true
-    if not enabled then
-        self.Enabled = false
-        AutoTeleConfig.Enabled = false
-        self._runToken += 1
-        saveAutoTeleConfig()
-        self:_setStatus("OFF", true)
-        return true, "Auto Tele da tat."
-    end
-
-    local booth = math.clamp(math.floor(tonumber(AutoTeleConfig.BoothNumber) or 1), 1, 4)
-    if not getBoothCFrame(booth) then
-        return false, "Hay vao Setting va luu vi tri buong " .. tostring(booth) .. " truoc."
-    end
-    if trim(AutoTeleConfig.SelectedMap) == "" then return false, "Hay chon Map trong tab OBBY." end
-    -- Auto Tele chi van hanh tai Lobby. Auto Reopen/Restore va Auto Return la cac
-    -- setting doc lap; bat Auto Tele khong duoc phep goi teleport hay tat Play Again.
-    saveAutoTeleConfig()
-
-    if self.Enabled and self.Running then
-        return true, "Auto Tele da dang chay."
-    end
-    self.Enabled = true
-    AutoTeleConfig.Enabled = true
-    saveAutoTeleConfig()
-    local level = math.clamp(tonumber(AutoTeleConfig.DifficultyLevel) or 2, 1, 7)
-    AutoTeleConfig.DifficultyLevel = level
-    if api and api.setMainDifficultyLevel then api.setMainDifficultyLevel(level) end
-
-    self._runToken += 1
-    local token = self._runToken
-    task.spawn(function()
-        local ok, err = pcall(function() self:_run(token) end)
-        if not ok then
-            self.Running = false
-            self.Enabled = false
-            AutoTeleConfig.Enabled = false
-            saveAutoTeleConfig()
-            if api and api.setAutoTeleUI then api.setAutoTeleUI(false, true) end
-            self:_setStatus("Auto Tele gap loi: " .. tostring(err), false)
-        end
-    end)
-    return true, "Auto Tele da bat. Se tim dung buong, chon map/difficulty va doi tran moi."
-end
-
--- ============================================================
--- CENTRAL MATCH LIFECYCLE / AUTO RETURN LOBBY STATE MACHINE
--- Auto Reopen GUI never writes lifecycle state and never teleports.
--- Auto Tele only acts while this controller positively identifies LOBBY.
--- This controller is the sole owner of match counting and Return Lobby requests.
--- ============================================================
-MatchLifecycleController = {
-    State = "WAITING_FOR_MATCH",
-    ActiveContext = nil,
-    ActiveMatchKey = nil,
-    ActiveStartStamp = nil,
-    ScannerTokenAtStart = 0,
-    AutoReturnEnabled = false,
-    _initialized = false,
-    _returnError = nil,
-    _returnStartedAt = nil,
-    _returnTimeoutSeconds = 30,
-    _nextLobbyProbeAt = 0,
-}
-
-function MatchLifecycleController:_makeMatchKey(ctx, startStamp)
-    if not ctx or not startStamp or startStamp <= 0 then return nil end
-    local job = tostring(game.JobId or "")
-    if job == "" then job = "PLACE:" .. tostring(game.PlaceId) end
-    return table.concat({ job, tostring(ctx.Name), tostring(startStamp) }, ":")
-end
-
-function MatchLifecycleController:_saveState()
-    AutoTeleConfig.LifecycleState = self.State
-    AutoTeleConfig.ActiveMatchKey = self.ActiveMatchKey
-    AutoTeleConfig.ActiveMatchContextName = self.ActiveContext and tostring(self.ActiveContext.Name) or nil
-    AutoTeleConfig.ActiveMatchStartStamp = self.ActiveStartStamp
-    AutoTeleConfig.ActiveMatchJobId = tostring(game.JobId or "")
-    AutoTeleConfig.CompletedMatches = math.max(0, math.floor(tonumber(AutoTeleConfig.CompletedMatches) or 0))
-    local ok, message = saveAutoTeleConfig()
-    if api and api.setMatchTargetUI then
-        api.setMatchTargetUI(AutoTeleConfig.MatchesBeforeReturnLobby, AutoTeleConfig.CompletedMatches)
-    end
-    return ok, message
-end
-
-function MatchLifecycleController:HasLobbyEvidence(gtd)
-    -- A live Context with a valid GameStartTime is stronger evidence than a leftover
-    -- Lobby/booth GUI. Never classify a live match as Lobby because stale UI remains.
-    if self:_findLiveContext() then return false end
-
-    -- Strong UI evidence only: generic text such as "Classic" alone is not enough.
-    local lobby = isInsideClassicBooth() or isMapPickerVisible()
-    if not lobby then
-        for _, object in ipairs(PlayerGui:GetDescendants()) do
-            if (object:IsA("TextLabel") or object:IsA("TextButton")) and isVisibleGui(object) then
-                local value = string.lower(trim(object.Text or ""))
-                if value == "main lobby" or value == "lobby" or value:find("leave lobby", 1, true)
-                    or value:find("choose a map", 1, true) then
-                    lobby = true
-                    break
-                end
-            end
-        end
-    end
-    if not lobby and type(gtd) == "table" and type(gtd.IsLobby) == "function" then
-        local ok, result = pcall(gtd.IsLobby)
-        lobby = ok and result == true
-    end
-    if not lobby and not self:_findLiveContext() then
-        -- Existing UI recognizer is a fallback for the root Lobby screen (Classic button),
-        -- but it cannot override a live Context with GameStartTime and positive BaseHP.
-        lobby = isLobbyUiVisible()
-    end
-    return lobby == true
-end
-
-function MatchLifecycleController:_findLiveContext()
-    local contexts = workspace:FindFirstChild("Contexts")
-    if not contexts then return nil end
-    local best, bestStamp = nil, -math.huge
-    for _, ctx in ipairs(contexts:GetChildren()) do
-        local startStamp = tonumber(ctx:GetAttribute("GameStartTime")) or 0
-        local endStamp = tonumber(ctx:GetAttribute("GameEndTime")) or 0
-        local baseHP = tonumber(ctx:GetAttribute("BaseHP_1"))
-        if startStamp > 0 and endStamp <= 0 and (baseHP == nil or baseHP > 0) then
-            local score = startStamp + (ctx:FindFirstChild("Entities") and 0.0001 or 0)
-            if score > bestStamp then best, bestStamp = ctx, score end
-        end
-    end
-    return best
-end
-
-function MatchLifecycleController:_findPersistedContext()
-    local wantedName = AutoTeleConfig.ActiveMatchContextName
-    local wantedStamp = tonumber(AutoTeleConfig.ActiveMatchStartStamp)
-    local savedJob = tostring(AutoTeleConfig.ActiveMatchJobId or "")
-    local currentJob = tostring(game.JobId or "")
-    if savedJob ~= "" and currentJob ~= "" and savedJob ~= currentJob then return nil end
-    if not wantedName or not wantedStamp then return nil end
-    local contexts = workspace:FindFirstChild("Contexts")
-    if not contexts then return nil end
-    for _, ctx in ipairs(contexts:GetChildren()) do
-        local stamp = tonumber(ctx:GetAttribute("GameStartTime")) or 0
-        if ctx.Name == wantedName and stamp == wantedStamp then return ctx end
-    end
-    return nil
-end
-
-function MatchLifecycleController:_setStatus(message, ok)
-    if api and api.setAutoReturnStatus then api.setAutoReturnStatus(message, ok) end
-    if api and api.setAutoTeleStatus and (self.State == "RETURNING_TO_LOBBY" or self.State == "MATCH_ENDED") then
-        api.setAutoTeleStatus(message, ok)
-    end
-end
-
-function MatchLifecycleController:_suspendMatchOnlyFeatures()
-    if autoFollowEnabled then
-        autoFollowEnabled = false
-        MovementController:Stop()
-        TargetSelector:Clear()
-        if api then api.setTargetInfo(nil, nil) end
-    end
-    if api then api.setFollowUI(autoFollowRequested, true) end
-end
-
-function MatchLifecycleController:_activateMatchOnlyFeatures()
-    if autoFollowRequested and not autoFollowEnabled and MapManager:IsReady() then
-        -- setAutoFollow also checks this controller's IN_MATCH state.
-        setAutoFollow(true)
-        if api then api.setFollowUI(true, true) end
-    end
-end
-
-function MatchLifecycleController:IsContextActive(ctx)
-    return self.State == "IN_MATCH" and ctx ~= nil and ctx == self.ActiveContext
-end
-
-function MatchLifecycleController:OnMatchStarted(ctx, source)
-    if self.State == "RETURNING_TO_LOBBY" then return false end
-    if not ctx or not ctx.Parent then return false end
-
-    -- ContextAdded/GameStartTime watchers can fire before the shared 0.35s lifecycle
-    -- tick. Reconcile the previously active Context first so its confirmed end is not
-    -- skipped when a new Context becomes visible immediately afterward.
-    if self.State == "IN_MATCH" and self.ActiveContext and self.ActiveContext ~= ctx then
-        self:OnMatchEndEvidence(self.ActiveContext, "next Context appeared", false)
-        if self.State == "RETURNING_TO_LOBBY" then return false end
-    end
-
-    -- When the target was already reached, Auto Return gets first refusal before a
-    -- repeat-macro watcher can arm the next match.
-    if self.State == "MATCH_ENDED" and self.AutoReturnEnabled then
-        local completed = tonumber(AutoTeleConfig.CompletedMatches) or 0
-        local target = tonumber(AutoTeleConfig.MatchesBeforeReturnLobby) or 1
-        if completed >= target then
-            self:TryReturnToLobby()
-            if self.State == "RETURNING_TO_LOBBY" then return false end
-        end
-    end
-
-    local startStamp = tonumber(ctx:GetAttribute("GameStartTime")) or 0
-    local endStamp = tonumber(ctx:GetAttribute("GameEndTime")) or 0
-    local baseHP = tonumber(ctx:GetAttribute("BaseHP_1"))
-    if startStamp <= 0 or endStamp > 0 or (baseHP ~= nil and baseHP <= 0) then return false end
-
-    local key = self:_makeMatchKey(ctx, startStamp)
-    if not key then return false end
-    if self.State == "IN_MATCH" and self.ActiveMatchKey == key then return true end
-    if AutoTeleConfig.LastCompletedMatchKey == key then return false end
-
-    self.State = "IN_MATCH"
-    self.ActiveContext = ctx
-    self.ActiveMatchKey = key
-    self.ActiveStartStamp = startStamp
-    self.ScannerTokenAtStart = MatchScanner and tonumber(MatchScanner._terminalToken) or 0
-    self._returnError = nil
-    AutoTeleConfig.ReturnRequestedMatchKey = nil
-    AutoTeleConfig.ReturnAttemptedMatchKey = nil
-    self:_saveState()
-    self:_suspendMatchOnlyFeatures() -- state switch is synchronous; the activate call follows below
-    self:_activateMatchOnlyFeatures()
-    notifyMatchStartedOnce(ctx)
-    self:_setStatus(string.format("IN MATCH · Completed %d/%d", AutoTeleConfig.CompletedMatches or 0,
-        AutoTeleConfig.MatchesBeforeReturnLobby or 1), true)
-    if api and api.setMacroStatus and MacroEngine._autoRepeatArmed and MacroEngine._waitingNextMatch then
-        -- Macro's Context watcher owns the one-time replay launch; no parallel scheduler is created here.
-    end
-    return true
-end
-
-function MatchLifecycleController:CanRequestReturn(matchKey)
-    return self.AutoReturnEnabled == true
-        and self.State == "RETURNING_TO_LOBBY"
-        and self.ActiveMatchKey == matchKey
-        and AutoTeleConfig.ReturnRequestedMatchKey == matchKey
-        and (tonumber(AutoTeleConfig.CompletedMatches) or 0)
-            >= (tonumber(AutoTeleConfig.MatchesBeforeReturnLobby) or 1)
-end
-
-function MatchLifecycleController:ShouldSuppressAutoPlayAgain(ctx)
-    if not self.AutoReturnEnabled then return false end
-    if self.State == "RETURNING_TO_LOBBY" then return true end
-    if self.State == "MATCH_ENDED" and ctx and self.ActiveContext == ctx then
-        return (tonumber(AutoTeleConfig.CompletedMatches) or 0)
-            >= (tonumber(AutoTeleConfig.MatchesBeforeReturnLobby) or 1)
-    end
-    return false
-end
-
-function MatchLifecycleController:TryReturnToLobby()
-    if not self.AutoReturnEnabled or self.State ~= "MATCH_ENDED" then return false end
-
-    local target = math.clamp(math.floor(tonumber(AutoTeleConfig.MatchesBeforeReturnLobby) or 1), 1, 999)
-    local completed = math.max(0, math.floor(tonumber(AutoTeleConfig.CompletedMatches) or 0))
-    if completed < target then
-        self:_setStatus(string.format("Waiting for next match · Completed %d/%d", completed, target), true)
-        return false
-    end
-
-    local key = self.ActiveMatchKey
-    if not key or AutoTeleConfig.LastCompletedMatchKey ~= key then return false end
-    if AutoTeleConfig.ReturnAttemptedMatchKey == key then return false end
-
-    -- Only inspect the lobby UI once the target has actually been reached and a return
-    -- could otherwise happen. Never teleport a player who already reached Lobby manually.
-    if self:HasLobbyEvidence(getGTDAPI() or {}) then
-        self:ObserveLobby()
-        self:_setStatus("Already in Lobby · no Return Lobby teleport requested", true)
-        return false
-    end
-
-    -- Lock this exact completed match before any external call. The lock survives a reload.
-    AutoTeleConfig.ReturnAttemptedMatchKey = key
-    AutoTeleConfig.ReturnRequestedMatchKey = key
-    self.State = "RETURNING_TO_LOBBY"
-    self._returnStartedAt = os.clock()
-    self:_suspendMatchOnlyFeatures()
-    if MacroEngine.Playing or MacroEngine._waitingNextMatch or MacroEngine._autoRepeatArmed then
-        MacroEngine:StopPlay("Auto Return Lobby da dat du target matches")
-    end
-
-    local saved, saveMessage = self:_saveState()
-    if not saved then
-        self.State = "MATCH_ENDED"
-        self._returnStartedAt = nil
-        AutoTeleConfig.ReturnRequestedMatchKey = nil
-        self:_saveState()
-        self._returnError = "Khong the luu lifecycle truoc teleport: " .. tostring(saveMessage)
-        self:_setStatus("RETURN FAILED · " .. self._returnError, false)
-        return false
-    end
-
-    local ok, message = AutoTeleController:_queueReturnToLobby(key)
-    if not ok then
-        self.State = "MATCH_ENDED"
-        self._returnStartedAt = nil
-        AutoTeleConfig.ReturnRequestedMatchKey = nil
-        self:_saveState()
-        self._returnError = tostring(message)
-        self:_setStatus("RETURN FAILED · " .. self._returnError
-            .. ". Counter duoc giu nguyen; tat/bat Auto Return sau khi sua cau hinh de thu lai.", false)
-        return false
-    end
-    self:_setStatus("Returning to Lobby · Completed " .. tostring(completed) .. "/" .. tostring(target)
-        .. (tostring(message):find("Auto Reopen warning:", 1, true) and " · GUI reopen may need manual launch" or ""), true)
-    return true
-end
-
-function MatchLifecycleController:OnReturnTeleportFailed(reason)
-    self.State = "MATCH_ENDED"
-    self._returnStartedAt = nil
-    AutoTeleConfig.ReturnRequestedMatchKey = nil
-    if AutoTeleController then AutoTeleController._reloadQueued = false end
-    self._returnError = tostring(reason or "Teleport failed")
-    self:_saveState() -- keep ReturnAttemptedMatchKey so polling cannot create an infinite retry loop
-    self:_setStatus("RETURN FAILED · " .. self._returnError
-        .. ". Counter duoc giu nguyen; tat/bat Auto Return sau khi sua cau hinh de thu lai.", false)
-end
-
-function MatchLifecycleController:OnMatchEndEvidence(ctx, source, suppressAutoPlayAgain)
-    if self.State ~= "IN_MATCH" or not ctx or ctx ~= self.ActiveContext then return false end
-    local startStamp = tonumber(ctx:GetAttribute("GameStartTime")) or 0
-    local endStamp = tonumber(ctx:GetAttribute("GameEndTime")) or 0
-    local baseHP = tonumber(ctx:GetAttribute("BaseHP_1"))
-    local key = self.ActiveMatchKey
-    if not key or startStamp <= 0 or startStamp ~= self.ActiveStartStamp then return false end
-    if AutoTeleConfig.LastCompletedMatchKey == key then
-        self.State = "MATCH_ENDED"
-        self:_saveState()
-        return false
-    end
-
-    local validGameEnd = endStamp > 0 and endStamp > startStamp
-    local scannerResult = MatchScanner and MatchScanner.Result
-    local scannerConfirmed = (scannerResult == "WIN (VICTORY)" or scannerResult == "LOSS (DEFEAT)")
-        and (tonumber(MatchScanner._terminalToken) or 0) > (tonumber(self.ScannerTokenAtStart) or 0)
-    local baseAndScannerConfirmed = baseHP ~= nil and baseHP <= 0 and scannerConfirmed
-    if not validGameEnd and not scannerConfirmed and not baseAndScannerConfirmed then return false end
-
-    self.State = "MATCH_ENDED"
-    AutoTeleConfig.CompletedMatches = math.max(0, math.floor(tonumber(AutoTeleConfig.CompletedMatches) or 0)) + 1
-    AutoTeleConfig.LastCompletedMatchKey = key
-    AutoTeleConfig.LastHandledMatchKey = key -- legacy display/debug compatibility only
-    self:_suspendMatchOnlyFeatures()
-    self:_saveState()
-    self:_setStatus(string.format("Completed match · %d/%d", AutoTeleConfig.CompletedMatches,
-        AutoTeleConfig.MatchesBeforeReturnLobby or 1), true)
-
-    if self.AutoReturnEnabled then
-        self:TryReturnToLobby()
-    else
-        self:_setStatus("MATCH ENDED · Auto Return Lobby OFF · Counter retained", true)
-    end
-    return true
-end
-
-function MatchLifecycleController:OnScannerResult(ctx, report)
-    if not report or (report.Result ~= "WIN (VICTORY)" and report.Result ~= "LOSS (DEFEAT)") then return false end
-    if self.State ~= "IN_MATCH" or ctx ~= self.ActiveContext then return false end
-    return self:OnMatchEndEvidence(ctx, "MatchScanner " .. tostring(report.Result), false)
-end
-
-function MatchLifecycleController:ObserveLobby()
-    local confirmedReturn = self.State == "RETURNING_TO_LOBBY" or AutoTeleConfig.ReturnRequestedMatchKey ~= nil
-    local targetReachedAtLobby = self.State == "MATCH_ENDED"
-        and (tonumber(AutoTeleConfig.CompletedMatches) or 0)
-            >= (tonumber(AutoTeleConfig.MatchesBeforeReturnLobby) or 1)
-
-    if confirmedReturn or targetReachedAtLobby then
-        self.State = "LOBBY"
-        AutoTeleConfig.CompletedMatches = 0
-        AutoTeleConfig.ActiveMatchKey = nil
-        AutoTeleConfig.ActiveMatchContextName = nil
-        AutoTeleConfig.ActiveMatchStartStamp = nil
-        AutoTeleConfig.ActiveMatchJobId = tostring(game.JobId or "")
-        AutoTeleConfig.LastCompletedMatchKey = nil
-        AutoTeleConfig.LastHandledMatchKey = nil
-        AutoTeleConfig.ReturnRequestedMatchKey = nil
-        AutoTeleConfig.ReturnAttemptedMatchKey = nil
-        self.ActiveContext = nil
-        self.ActiveMatchKey = nil
-        self.ActiveStartStamp = nil
-        self._returnStartedAt = nil
-        self:_saveState()
-        self:_setStatus("LOBBY CONFIRMED · Counter reset to 0", true)
-    elseif self.State ~= "IN_MATCH" then
-        self.State = "LOBBY"
-        self.ActiveContext = nil
-        self.ActiveMatchKey = nil
-        self.ActiveStartStamp = nil
-        self:_saveState()
-        self:_suspendMatchOnlyFeatures()
-        self:_setStatus("LOBBY · Safe state; no return teleport", true)
-    end
-end
-
-function MatchLifecycleController:Initialize()
-    if self._initialized then return end
-    self._initialized = true
-    self.AutoReturnEnabled = AutoTeleConfig.AutoRestoreSettings == true
-        and AutoTeleConfig.AutoReturnLobbyEnabled == true
-
-    local persistedState = AutoTeleConfig.LifecycleState
-
-    -- Resume an exact in-progress match only in the same server and with the same Context/start stamp.
-    -- This is the only route by which a GameEndTime already present at script startup may count.
-    if persistedState == "IN_MATCH" then
-        local persistedContext = self:_findPersistedContext()
-        if persistedContext then
-            local startStamp = tonumber(persistedContext:GetAttribute("GameStartTime")) or 0
-            local key = self:_makeMatchKey(persistedContext, startStamp)
-            if key and key == AutoTeleConfig.ActiveMatchKey then
-                self.ActiveContext = persistedContext
-                self.ActiveStartStamp = startStamp
-                self.ActiveMatchKey = key
-                self.State = "IN_MATCH"
-                -- A scanner WIN/LOSS found during the initial UI attach belongs to this exact
-                -- persisted IN_MATCH Context, so it is accepted once on resume.
-                self.ScannerTokenAtStart = (MatchScanner and tonumber(MatchScanner._terminalToken) or 0) - 1
-                self:OnMatchEndEvidence(persistedContext, "startup resume", false)
-                if self.State == "IN_MATCH" then self:_activateMatchOnlyFeatures() end
-                return
-            end
-        end
-    end
-
-    local lobby = self:HasLobbyEvidence(getGTDAPI() or {})
-    if persistedState == "RETURNING_TO_LOBBY" and lobby then
-        self.State = "RETURNING_TO_LOBBY"
-        self:ObserveLobby()
-        return
-    end
-    if lobby then
-        if persistedState == "MATCH_ENDED"
-            and (tonumber(AutoTeleConfig.CompletedMatches) or 0)
-                >= (tonumber(AutoTeleConfig.MatchesBeforeReturnLobby) or 1) then
-            self.State = "MATCH_ENDED"
-            self.ActiveContext = self:_findPersistedContext()
-            self.ActiveMatchKey = AutoTeleConfig.ActiveMatchKey
-            self.ActiveStartStamp = tonumber(AutoTeleConfig.ActiveMatchStartStamp)
-            self:ObserveLobby() -- actual Lobby is already reached; reset without another teleport
-            return
-        end
-        self.State = "LOBBY"
-        self.ActiveContext = nil
-        self.ActiveMatchKey = nil
-        self.ActiveStartStamp = nil
-        self:_suspendMatchOnlyFeatures()
-        self:_saveState()
-        self:_setStatus("LOBBY · Safe state; no return teleport", true)
-        return
-    end
-
-    if persistedState == "RETURNING_TO_LOBBY" then
-        self.State = "RETURNING_TO_LOBBY"
-        self.ActiveContext = self:_findPersistedContext()
-        self.ActiveMatchKey = AutoTeleConfig.ActiveMatchKey
-        self.ActiveStartStamp = tonumber(AutoTeleConfig.ActiveMatchStartStamp)
-        self._returnStartedAt = os.clock()
-        self:_setStatus("RETURNING TO LOBBY · Waiting for actual Lobby confirmation", true)
-        return
-    end
-
-    if persistedState == "MATCH_ENDED" and AutoTeleConfig.ActiveMatchKey then
-        self.State = "MATCH_ENDED"
-        self.ActiveContext = self:_findPersistedContext()
-        self.ActiveMatchKey = AutoTeleConfig.ActiveMatchKey
-        self.ActiveStartStamp = tonumber(AutoTeleConfig.ActiveMatchStartStamp)
-        if self.AutoReturnEnabled then self:TryReturnToLobby() end
-        if self.State == "MATCH_ENDED" then self:_setStatus("MATCH ENDED · Waiting for next match or Lobby", true) end
-        return
-    end
-
-    local live = self:_findLiveContext()
-    if live then
-        self:OnMatchStarted(live, "startup live Context")
-    else
-        self.State = "WAITING_FOR_MATCH"
-        self.ActiveContext = nil
-        self.ActiveMatchKey = nil
-        self.ActiveStartStamp = nil
-        self:_suspendMatchOnlyFeatures()
-        self:_saveState()
-        self:_setStatus("WAITING FOR MATCH · No confirmed live Context yet", nil)
-    end
-end
-
-function MatchLifecycleController:Step()
-    if destroyed then return end
-
-    -- The regular state tick must not rescan PlayerGui every 0.35s. Lobby UI is
-    -- inspected on startup, by the existing Auto Tele lobby loop, or once at the
-    -- exact point where a qualified Return Lobby request is about to be sent.
-    if self.State == "RETURNING_TO_LOBBY" then
-        local now = os.clock()
-        if now >= (self._nextLobbyProbeAt or 0) then
-            self._nextLobbyProbeAt = now + 0.8
-            local lobby = self:HasLobbyEvidence(getGTDAPI() or {})
-            if lobby then
-                self:ObserveLobby()
-            elseif self._returnStartedAt and now - self._returnStartedAt >= self._returnTimeoutSeconds then
-                self:OnReturnTeleportFailed("Khong xac nhan duoc Lobby sau 30 giay; da dung, khong tu thu teleport lap lai.")
-            end
-        end
-        return
-    end
-
-    if self.State == "IN_MATCH" then
-        local ctx = self.ActiveContext
-        if ctx and ctx.Parent then
-            self:OnMatchEndEvidence(ctx, "lifecycle reconciliation", false)
-        else
-            -- A removed Context is not proof of completion; do not count or return.
-            self.State = "WAITING_FOR_MATCH"
-            self.ActiveContext = nil
-            self.ActiveMatchKey = nil
-            self.ActiveStartStamp = nil
-            self:_suspendMatchOnlyFeatures()
-            self:_saveState()
-            self:_setStatus("WAITING FOR MATCH · Previous Context disappeared without an end signal", false)
-        end
-        return
-    end
-
-    if self.State == "MATCH_ENDED" then
-        if self.AutoReturnEnabled then self:TryReturnToLobby() end
-        if self.State == "RETURNING_TO_LOBBY" then return end
-        local live = self:_findLiveContext()
-        if live then
-            local liveKey = self:_makeMatchKey(live, tonumber(live:GetAttribute("GameStartTime")) or 0)
-            if liveKey and liveKey ~= self.ActiveMatchKey then
-                self:OnMatchStarted(live, "next match detected")
-            end
-        end
-        return
-    end
-
-    local live = self:_findLiveContext()
-    if live then
-        self:OnMatchStarted(live, "Context live signal")
-    elseif self.State ~= "WAITING_FOR_MATCH" then
-        self.State = "WAITING_FOR_MATCH"
-        self.ActiveContext = nil
-        self.ActiveMatchKey = nil
-        self.ActiveStartStamp = nil
-        self:_suspendMatchOnlyFeatures()
-        self:_saveState()
-    end
-end
-
-function MatchLifecycleController:SetAutoReturnEnabled(enabled)
-    enabled = enabled == true
-    self.AutoReturnEnabled = enabled
-    AutoTeleConfig.AutoReturnLobbyEnabled = enabled
-    local ok, message = saveAutoTeleConfig()
-    if not ok then
-        self.AutoReturnEnabled = false
-        AutoTeleConfig.AutoReturnLobbyEnabled = false
-        return false, message
-    end
-    if not enabled and self.State == "MATCH_ENDED" then
-        -- Clearing the attempt lock allows a deliberate OFF -> ON to retry after fixing a failure.
-        AutoTeleConfig.ReturnAttemptedMatchKey = nil
-        AutoTeleConfig.ReturnRequestedMatchKey = nil
-        saveAutoTeleConfig()
-        self:_setStatus("Auto Return Lobby OFF · counter retained", true)
-    elseif enabled and self.State == "MATCH_ENDED" then
-        self:TryReturnToLobby()
-    else
-        self:_setStatus(enabled and "ON · waiting for a confirmed match end" or "OFF", enabled)
-    end
-    return true, enabled and "Auto Return Lobby da bat. Chi chay sau khi du target matches."
-        or "Auto Return Lobby da tat; khong tu teleport ve Lobby."
-end
-
-function MatchLifecycleController:SetTargetMatches(value)
-    local target = tonumber(value)
-    if not target then return false, "Target Matches phai la so." end
-    target = math.clamp(math.floor(target), 1, 999)
-    AutoTeleConfig.MatchesBeforeReturnLobby = target
-    local ok, message = saveAutoTeleConfig()
-    if api and api.setMatchTargetUI then api.setMatchTargetUI(target, AutoTeleConfig.CompletedMatches) end
-    if not ok then return false, message end
-    if self.AutoReturnEnabled and self.State == "MATCH_ENDED" then self:TryReturnToLobby() end
-    return true, "Target Matches = " .. tostring(target) .. "."
-end
 
 function MacroEngine:SetAutoDifficulty(enabled)
     self.AutoDifficultyEnabled = enabled == true
     self._difficultyAttempted = false
+    self._difficultyVisibleSince = nil
     if not self.AutoDifficultyEnabled then
         return true, "Đã tắt Auto Difficulty."
     end
@@ -12874,11 +11138,16 @@ function MacroEngine:_tryAutoDifficulty()
     local visible = isChooseLevelVisible()
     if not visible then
         self._difficultyAttempted = false
+        self._difficultyVisibleSince = nil
         return
     end
     if self._difficultyAttempted then return end
 
     local settings = api and api.getMainControlSettings and api.getMainControlSettings() or {}
+    if not self._difficultyVisibleSince then self._difficultyVisibleSince = os.clock() end
+    local waitSeconds = math.clamp(tonumber(settings.DifficultyWaitSeconds) or 0, 0, 300)
+    if os.clock() - self._difficultyVisibleSince < waitSeconds then return end
+
     local level = tonumber(settings.DifficultyLevel) or 1
     local difficultyId = (self._difficultyIds and self._difficultyIds[level]) or DIFFICULTY_IDS[level]
     if not difficultyId then
@@ -13012,28 +11281,17 @@ callbacks.onMacroPlayChanged = function(enabled)
         -- co the bat ngay. Neu dang thu that su thi khong tu y bo Record cua nguoi dung.
         if MacroEngine._recordState == "WAITING_FOR_NEXT_MATCH" and not MacroEngine.Recording then
             local cancelOK, cancelMessage = MacroEngine:StopRecord("chuyển sang Play Macro")
-            if not cancelOK then
-                saveMainToggle("MacroPlay", false)
-                return false, cancelMessage
-            end
+            if not cancelOK then return false, cancelMessage end
         elseif MacroEngine.Recording then
-            saveMainToggle("MacroPlay", false)
             return false, "Record đang thu Action. Hãy tắt Record để lưu Macro trước khi bật Play Macro."
         elseif MacroEngine._savingRecord or MacroEngine._saveQueued or MacroEngine._recordState == "SAVING" then
-            saveMainToggle("MacroPlay", false)
             return false, "Record đang lưu JSON. Hãy đợi lưu xong rồi bật Play Macro."
         end
         local ok, message = MacroEngine:StartPlay()
-        saveMainToggle("MacroPlay", ok == true)
         if ok and MatchStatsTracker then MatchStatsTracker:StartSession() end
         return ok, message
     end
-    local wasActive = MacroEngine.Playing or MacroEngine._waitingNextMatch or MacroEngine._autoRepeatArmed
     local ok, message = MacroEngine:StopPlay("người dùng tắt Play Macro")
-    if not wasActive then
-        ok, message = true, "Play Macro vẫn đang OFF."
-    end
-    saveMainToggle("MacroPlay", false)
     if MatchStatsTracker then MatchStatsTracker:StopArming() end
     return ok, message
 end
@@ -13073,95 +11331,20 @@ callbacks.onImportMacroData = function(raw, requestedName)
     return true, keyOrError, message or "Macro imported successfully."
 end
 
-callbacks.onSaveBoothPosition = function(index)
-    local ok, message = saveBoothPosition(index)
-    if ok and api and api.refreshBoothPositionStatus then api.refreshBoothPositionStatus() end
-    return ok, message
-end
-
-callbacks.onResetBoothPositions = function()
-    AutoTeleConfig.BoothPositions = {}
-    local ok, message = saveAutoTeleConfig()
-    if api and api.refreshBoothPositionStatus then api.refreshBoothPositionStatus() end
-    return ok, ok and "Da xoa cac vi tri buong." or message
-end
-
-callbacks.onAutoTeleChanged = function(enabled)
-    local ok, message = AutoTeleController:SetEnabled(enabled)
-    if ok then
-        AutoTeleConfig.Enabled = enabled == true
-        saveAutoTeleConfig()
-    end
-    return ok, message
-end
-
-callbacks.onAutoRestoreGUIChanged = function(enabled)
-    AutoTeleConfig.AutoRestoreGUI = enabled == true
-    local ok, message = saveAutoTeleConfig()
-    return ok, ok and (enabled and "Auto Reopen GUI da bat; chi queue script khi co teleport hop le."
-        or "Auto Reopen GUI da tat.") or message
-end
-
-callbacks.onAutoRestoreSettingsChanged = function(enabled)
-    AutoTeleConfig.AutoRestoreSettings = enabled == true
-    local ok, message = saveAutoTeleConfig()
-    if not ok then return false, message end
-    if enabled and api and api.restoreMainToggles then
-        api.restoreMainToggles(AutoTeleConfig.MainToggles)
-        if AutoTeleConfig.Enabled and not AutoTeleController.Enabled then
-            local autoOK, autoMessage = AutoTeleController:SetEnabled(true)
-            if not autoOK then
-                AutoTeleConfig.Enabled = false
-                saveAutoTeleConfig()
-            end
-            if api.setAutoTeleUI then api.setAutoTeleUI(autoOK, true) end
-            if api.setAutoTeleStatus then api.setAutoTeleStatus(autoMessage, autoOK) end
-        end
-    end
-    return true, enabled and "Auto Restore Settings da bat; chi khoi phuc cac toggle da luu ON."
-        or "Auto Restore Settings da tat; khong tac dong cac toggle dang chay trong phien nay."
-end
-
-callbacks.onAutoReturnLobbyChanged = function(enabled)
-    if not MatchLifecycleController then return false, "Match lifecycle chua san sang." end
-    return MatchLifecycleController:SetAutoReturnEnabled(enabled)
-end
-
-callbacks.onMatchesBeforeReturnLobbyChanged = function(value)
-    if not MatchLifecycleController then return false, "Match lifecycle chua san sang." end
-    return MatchLifecycleController:SetTargetMatches(value)
-end
-
-callbacks.onSaveLoaderURL = function(url)
-    url = trim(url)
-    if url ~= "" and not url:match("^https://") then
-        return false, "Loader URL phai bat dau bang https://."
-    end
-    AutoTeleConfig.LoaderURL = url
-    return saveAutoTeleConfig()
-end
-
 callbacks.onAutoAbilityChanged = function(enabled)
     if destroyed then return false, "Script đã đóng." end
     AutoAbilityController:SetEnabled(enabled)
-    saveMainToggle("AutoAbility", enabled == true)
     return true, enabled
         and "Auto Ability đã bật độc lập; ActivateUnitAbility không được lưu vào Macro JSON."
         or "Auto Ability đã tắt; Macro JSON không chứa Ability."
 end
 
 callbacks.onAutoDifficultyChanged = function(enabled)
-    local ok, message = MacroEngine:SetAutoDifficulty(enabled)
-    if ok then saveMainToggle("AutoDifficulty", enabled == true) end
-    return ok, message
+    return MacroEngine:SetAutoDifficulty(enabled)
 end
 
 callbacks.onAutoPlayAgainChanged = function(enabled)
-    -- Auto Play Again may start the next match while the Auto Return counter is below
-    -- target; once the target is met, MatchLifecycleController blocks RestartGame.
-    local ok, message = MacroEngine:SetAutoPlayAgain(enabled)
-    if ok then saveMainToggle("AutoPlayAgain", enabled == true) end
-    return ok, message
+    return MacroEngine:SetAutoPlayAgain(enabled)
 end
 
 callbacks.onGameSpeed = function(multiplier)
@@ -13188,29 +11371,12 @@ callbacks.onAutoSkipChanged = function(enabled)
     if not ok then
         return false, "SetAutoSkip lỗi: " .. tostring(result)
     end
-    saveMainToggle("AutoSkip", enabled == true)
     return true, enabled and "Đã gửi lệnh bật Auto Skip." or "Đã gửi lệnh tắt Auto Skip."
 end
 
-callbacks.onClose = function(preserveRuntimeSettings)
+callbacks.onClose = function()
     if destroyed then return end
-    preserveRuntimeSettings = preserveRuntimeSettings == true
     destroyed = true -- Set first: every recurring task/callback must stop on its next check.
-    if AutoTeleController then
-        AutoTeleController.Enabled = false
-        AutoTeleController._runToken += 1
-        if AutoTeleController._teleportFailureConnection then
-            pcall(function() AutoTeleController._teleportFailureConnection:Disconnect() end)
-            AutoTeleController._teleportFailureConnection = nil
-        end
-    end
-    if not preserveRuntimeSettings then
-        AutoTeleConfig.Enabled = false
-        saveAutoTeleConfig()
-    else
-        -- MainToggles / Auto Tele / lifecycle are preserved for an intentional script reload.
-        saveAutoTeleConfig()
-    end
 
     local function shutdownStep(label, callback)
         local ok, err = pcall(callback)
@@ -13222,7 +11388,6 @@ callbacks.onClose = function(preserveRuntimeSettings)
 
     -- X means return visual/movement settings to their pre-script state and do not
     -- re-enable stored LOW/ULTRA_LOW settings on the next launch.
-    if not preserveRuntimeSettings then
     shutdownStep("reset saved settings", function()
         SaveManager:UpdateActiveSettings({
             Speed = 1,
@@ -13238,7 +11403,6 @@ callbacks.onClose = function(preserveRuntimeSettings)
             Performance_DisableFog = false,
         })
     end)
-    end
 
     shutdownStep("Macro", function() if MacroEngine then MacroEngine:Destroy() end end)
 
@@ -13312,16 +11476,6 @@ callbacks.onClose = function(preserveRuntimeSettings)
         if gui then gui:Destroy() end
     end)
 end
-
-runtimeEnvironment[RUNTIME_REGISTRY_KEY] = {
-    Version = "2.31.5-lifecycle",
-    ShutdownForReload = function()
-        if callbacks and callbacks.onClose then callbacks.onClose(true) end
-    end,
-    Open = function()
-        if GUI and GUI.Open then GUI:Open() end
-    end,
-}
 
 callbacks.onSetSpawn = function()
     if not SaveManager:GetActiveFile() then return false, "Hay CREATE FILE va chon file truoc." end
@@ -13649,9 +11803,44 @@ callbacks.onResetScanner = function()
     end
 end
 
--- Low-frequency lifecycle reconciliation is folded into the existing runtime Heartbeat
--- below; no second polling connection is created for Auto Return Lobby.
+-- Thong bao bat dau/ket thuc tran dua tren Context attributes da co trong game.
+-- Ket qua uu tien BaseHP_1; neu khong co du lieu thi hien UNKNOWN, khong doan.
+local matchWatchContext, matchWatchStart, matchWatchEnded = nil, 0, false
 local matchWatchElapsed = 0
+local matchWatchConnection
+matchWatchConnection = RunService.Heartbeat:Connect(function(dt)
+    matchWatchElapsed += dt
+    if matchWatchElapsed < 0.35 then return end
+    matchWatchElapsed = 0
+    if destroyed then
+        if matchWatchConnection then matchWatchConnection:Disconnect() end
+        return
+    end
+    if MatchStatsTracker then MatchStatsTracker:Tick() end
+    local ctx = getMacroContext()
+    if not ctx then return end
+    local startStamp = tonumber(ctx:GetAttribute("GameStartTime")) or 0
+    local endStamp = tonumber(ctx:GetAttribute("GameEndTime")) or 0
+    if ctx ~= matchWatchContext or startStamp ~= matchWatchStart then
+        matchWatchContext, matchWatchStart, matchWatchEnded = ctx, startStamp, false
+        if startStamp > 0 and endStamp <= 0 then
+            notifyMatchStartedOnce(ctx)
+        end
+    end
+    if startStamp > 0 and endStamp > 0 and not matchWatchEnded then
+        matchWatchEnded = true
+        local baseHP = tonumber(ctx:GetAttribute("BaseHP_1"))
+        local result = baseHP and (baseHP > 0 and "THẮNG" or "THUA") or "CHƯA XÁC ĐỊNH"
+        if api and api.notify then
+            local color = result == "THẮNG" and Color3.fromRGB(47, 163, 100)
+                or (result == "THUA" and Color3.fromRGB(225, 90, 90) or Color3.fromRGB(225, 172, 66))
+            api.notify("TRẬN ĐẤU KẾT THÚC · " .. result, color)
+        end
+    end
+end)
+table.insert(runtimeConnections, matchWatchConnection)
+
+
 
 local PERFORMANCE_PRESETS = {
     NORMAL = { HideEnemyModels = false, SimplifyMap = false, HideTextures = false, DisableShadows = false, DisableEffects = false, DisableFog = false },
@@ -13721,7 +11910,6 @@ callbacks.onAntiAFKChanged = function(enabled)
     end
 
     local message = enabled and "Anti-AFK da bat (Idled event)." or "Anti-AFK da tat."
-    saveMainToggle("AntiAFK", enabled)
     if api then
         api.setAntiAFKUI(enabled, true)
         api.setStatus(message, enabled and Color3.fromRGB(47, 163, 100) or Color3.fromRGB(133, 143, 164))
@@ -13833,61 +12021,9 @@ end
 -- ============================================================
 -- STARTUP / RESTORE
 -- ============================================================
-local saveInitOK, saveInitError = pcall(function() SaveManager:Init() end)
-if not saveInitOK then warn("[DUY Startup] SaveManager init failed; continuing with session-only settings:", tostring(saveInitError)) end
-local macroStoreInitOK, macroStoreInitError = pcall(function() MacroStore:Init() end)
-if not macroStoreInitOK then warn("[DUY Startup] MacroStore init failed; GUI will still be built:", tostring(macroStoreInitError)) end
-local guiBuildOK, guiBuildResult = pcall(function() return GUI:Build(callbacks) end)
-if guiBuildOK and type(guiBuildResult) == "table" then
-    api = guiBuildResult
-else
-    local buildError = guiBuildOK and "GUI:Build returned no API table" or tostring(guiBuildResult)
-    warn("[DUY Startup] GUI:Build failed:", buildError)
-    -- Emergency visible diagnostic surface. It does not pretend the full controls work;
-    -- it ensures the user sees the actual Build error instead of a completely blank screen.
-    pcall(function()
-        local oldDiagnostic = PlayerGui:FindFirstChild("ChenFuWei_BuildError")
-        if oldDiagnostic then oldDiagnostic:Destroy() end
-        local diagnostic = Instance.new("ScreenGui")
-        diagnostic.Name = "ChenFuWei_BuildError"
-        diagnostic.ResetOnSpawn = false
-        diagnostic.DisplayOrder = 1000001
-        diagnostic.Parent = PlayerGui
-        local panel = Instance.new("Frame")
-        panel.Size = UDim2.fromOffset(520, 180)
-        panel.Position = UDim2.fromScale(0.5, 0.5)
-        panel.AnchorPoint = Vector2.new(0.5, 0.5)
-        panel.BackgroundColor3 = Color3.fromRGB(25, 29, 38)
-        panel.Parent = diagnostic
-        local label = Instance.new("TextLabel")
-        label.BackgroundTransparency = 1
-        label.Position = UDim2.fromOffset(14, 12)
-        label.Size = UDim2.new(1, -28, 1, -24)
-        label.Font = Enum.Font.Gotham
-        label.TextSize = 13
-        label.TextWrapped = true
-        label.TextColor3 = Color3.fromRGB(255, 225, 225)
-        label.Text = "DUY GUI BUILD ERROR\n" .. buildError .. "\nOpen executor Output and send this error to diagnose."
-        label.Parent = panel
-    end)
-    api = setmetatable({}, { __index = function() return function() end end })
-end
-api.open = function()
-    if GUI and GUI.Open then return GUI:Open() end
-    return false, "GUI object unavailable."
-end
--- Build creates one visible ScreenGui. Auto Reopen is a visibility-only action and
--- runs immediately; never defer a second Open() that could override a manual minimize.
-if AutoTeleConfig.AutoRestoreGUI and api.open then
-    local openOK, openResult, openMessage = pcall(api.open)
-    if not openOK or openResult == false then
-        warn("[DUY GUI] Auto Reopen failed:", tostring(openMessage or openResult))
-    end
-end
-
--- Critical first-frame handoff: let Roblox render the just-built ScreenGui before
--- settings restore, world-performance changes, lifecycle scans, and macro startup.
-task.wait()
+SaveManager:Init()
+MacroStore:Init()
+api = GUI:Build(callbacks)
 
 api.setMacroStatus("Đang khởi tạo Macro Engine...", true)
 api.setWebhookStatus(
@@ -13914,26 +12050,6 @@ task.defer(function()
         api.setMacroStatus("Macro chưa sẵn sàng: " .. tostring(macroInitMessage), false)
     else
         api.setMacroStatus(macroInitMessage, MacroEngine._recordHookReady)
-    end
-
-    -- Auto Reopen was handled immediately after GUI:Build(); do not reopen here,
-    -- because the user may have minimized the menu while MacroEngine initialized.
-    if AutoTeleConfig.AutoRestoreSettings and api.restoreMainToggles then
-        api.restoreMainToggles(AutoTeleConfig.MainToggles)
-        if AutoTeleConfig.Enabled then
-            local autoOK, autoMessage = AutoTeleController:SetEnabled(true)
-            if not autoOK then
-                AutoTeleConfig.Enabled = false
-                saveAutoTeleConfig()
-            end
-            if api.setAutoTeleUI then api.setAutoTeleUI(autoOK, true) end
-            if api.setAutoTeleStatus then api.setAutoTeleStatus(autoMessage, autoOK) end
-        end
-    else
-        if api.setAutoTeleUI then api.setAutoTeleUI(false, true) end
-        if api.setAutoReturnLobbyUI then api.setAutoReturnLobbyUI(false, true) end
-        if api.setAutoTeleStatus then api.setAutoTeleStatus("OFF · Auto Restore Settings is disabled", nil) end
-        if api.setAutoReturnStatus then api.setAutoReturnStatus("OFF · Auto Restore Settings is disabled", nil) end
     end
 end)
 
@@ -13978,9 +12094,8 @@ local function applyFileSettings(data)
     speedMode = settings.SpeedMode == "MATCH_ENEMY" and "MATCH_ENEMY" or "NORMAL"
     api.setSpeedModeUI(speedMode)
     autoFollowEnabled = false
-    autoFollowRequested = false
     if follow and MapManager:IsReady() then
-        setAutoFollow(true) -- queued in Lobby; starts only after MatchLifecycle confirms IN_MATCH
+        setAutoFollow(true)
         api.setFollowUI(true, true)
     end
 end
@@ -14018,24 +12133,30 @@ else
     api.setStatus("Chua co file. CREATE FILE truoc, sau do SET SPAWN / DEST va RECORD ROUTE.", Color3.fromRGB(225, 172, 66))
 end
 
+-- Tu nap cau hinh giao dien va cac toggle tu lan chay truoc (doc rieng voi Map settings).
+if type(readfile) == "function" then
+    local settingsReadOK, settingsRaw = pcall(readfile, CONFIG.SETTINGS_FILE)
+    if settingsReadOK and type(settingsRaw) == "string" and settingsRaw ~= "" then
+        local settingsDecodeOK, savedSettings = pcall(function() return HttpService:JSONDecode(settingsRaw) end)
+        if settingsDecodeOK and type(savedSettings) == "table" and api.applySettingsSnapshot then
+            local restoreOK, restoreMessage = api.applySettingsSnapshot(savedSettings)
+            if restoreOK then api.setStatus(restoreMessage, Color3.fromRGB(47, 163, 100)) end
+        end
+    end
+end
+
 MatchScanner:Start(function(snapshot)
     if not destroyed and api and api.setScannerInfo then
         api.setScannerInfo(snapshot)
     end
 end, function(scannerReport)
     local current = MatchStatsTracker and MatchStatsTracker.Current
-    local activeContext = MatchLifecycleController and MatchLifecycleController.ActiveContext
-    if activeContext and MatchLifecycleController then
-        MatchLifecycleController:OnScannerResult(activeContext, scannerReport)
-    end
     if current and current.Context then
         MatchStatsTracker:Finish(current.Context,
             "MatchScanner: " .. tostring(scannerReport and scannerReport.Result or "terminal"))
     end
 end)
 api.setScannerInfo(MatchScanner:GetSnapshot())
-if MatchLifecycleController then MatchLifecycleController:Initialize() end
-if api.setMatchTargetUI then api.setMatchTargetUI(AutoTeleConfig.MatchesBeforeReturnLobby, AutoTeleConfig.CompletedMatches) end
 
 -- ============================================================
 -- AUTO FOLLOW MANUAL OVERRIDE
@@ -14117,13 +12238,6 @@ local teleportResumeToken = 0
 local heartbeatConnection = RunService.Heartbeat:Connect(function(deltaTime)
     if destroyed then return end
 
-    matchWatchElapsed += deltaTime
-    if matchWatchElapsed >= 0.35 then
-        matchWatchElapsed = 0
-        if MatchLifecycleController then MatchLifecycleController:Step() end
-        if MatchStatsTracker then MatchStatsTracker:Tick() end
-    end
-
     local activeMatchContext = getActiveMacroMatchContext()
     if activeMatchContext and isMacroMatchActive(activeMatchContext) then
         notifyMatchStartedOnce(activeMatchContext)
@@ -14154,13 +12268,9 @@ local heartbeatConnection = RunService.Heartbeat:Connect(function(deltaTime)
     enemyElapsed += deltaTime
     if enemyElapsed >= CONFIG.ENEMY_SCAN_INTERVAL then
         enemyElapsed = 0
-        local confirmedMatch = MatchLifecycleController
-            and MatchLifecycleController.State == "IN_MATCH"
-            and MatchLifecycleController.ActiveContext ~= nil
-        if autoFollowEnabled or PerformanceManager:IsEnabled("HideEnemyModels")
-            or (confirmedMatch and BossTracker.MaxHP ~= nil) then
+        if autoFollowEnabled or PerformanceManager:IsEnabled("HideEnemyModels") or BossTracker.MaxHP ~= nil then
             local enemies = EnemyDetector:ScanAll()
-            if confirmedMatch and BossTracker.MaxHP ~= nil then monitorBoss(enemies) end -- chi doc cache enemy hop le
+            if BossTracker.MaxHP ~= nil then monitorBoss(enemies) end -- chi doc cache enemy hop le
             if PerformanceManager:IsEnabled("HideEnemyModels") then
                 PerformanceManager:RefreshEnemyModels(enemies)
             end
@@ -14183,7 +12293,6 @@ local heartbeatConnection = RunService.Heartbeat:Connect(function(deltaTime)
 end)
 table.insert(runtimeConnections, heartbeatConnection)
 
-print("[ChenFuWei] DUY TARGET FIRST SYSTEM V2.31.5 initialized.")
-print("[ChenFuWei] Match lifecycle: single state controller owns match count and Return Lobby.")
-print("[ChenFuWei] Auto Reopen GUI is independent from Auto Restore Settings and Auto Return Lobby.")
+print("[ChenFuWei] Hybrid Macro Recorder initialized.")
+print("[ChenFuWei] Route recording: start at Spawn, follow the route, stop near Destination.")
 print("[ChenFuWei] Movement pause API: PlayerGui.DuySystemMovementOverride:Fire(true/false)")
