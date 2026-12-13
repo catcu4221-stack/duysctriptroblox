@@ -66,6 +66,7 @@ local TextService = game:GetService("TextService")
 local PathfindingService = game:GetService("PathfindingService")
 local HttpService = game:GetService("HttpService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TeleportService = game:GetService("TeleportService")
 
 local LP = Players.LocalPlayer
 if not LP then
@@ -266,6 +267,118 @@ end
 local function getHumanoid()
     local character = getCharacter()
     return character and character:FindFirstChildOfClass("Humanoid") or nil
+end
+
+-- ============================================================
+-- GARDEN TOWER DEFENSE AUTO TELE CONFIG
+-- Luu rieng voi Map/Macro files de khong bi ghi de khi doi profile.
+-- ============================================================
+local AUTO_TELE_CONFIG_FILE = "duy_gtd_autotele_config.json"
+local AutoTeleConfig = {
+    Enabled = false,
+    AutoRestoreGUI = false,
+    LoaderURL = "",
+    SelectedMap = "Volcanic Vengeance",
+    DifficultyId = "dif_normal",
+    DifficultyLevel = 2,
+    BoothNumber = 1,
+    BoothPositions = {},
+    LastHandledMatchKey = nil,
+    MainToggles = {
+        AutoDifficulty = false,
+        AutoPlayAgain = false,
+        AutoSkip = false,
+        AutoAbility = false,
+        AntiAFK = false,
+        DifficultyLevel = 2,
+    },
+}
+
+local function saveAutoTeleConfig()
+    if type(writefile) ~= "function" then
+        return false, "Executor khong ho tro writefile; cau hinh chi ton tai trong phien nay."
+    end
+    local ok, err = pcall(function()
+        writefile(AUTO_TELE_CONFIG_FILE, HttpService:JSONEncode(AutoTeleConfig))
+    end)
+    if not ok then return false, tostring(err) end
+    return true, "Da luu cau hinh Auto Tele."
+end
+
+local function loadAutoTeleConfig()
+    if type(readfile) ~= "function" then return false end
+    local ok, raw = pcall(readfile, AUTO_TELE_CONFIG_FILE)
+    if not ok or type(raw) ~= "string" or raw == "" then return false end
+    local decodedOK, decoded = pcall(function() return HttpService:JSONDecode(raw) end)
+    if not decodedOK or type(decoded) ~= "table" then return false end
+
+    AutoTeleConfig.Enabled = decoded.Enabled == true
+    AutoTeleConfig.AutoRestoreGUI = decoded.AutoRestoreGUI == true
+    AutoTeleConfig.LoaderURL = type(decoded.LoaderURL) == "string" and decoded.LoaderURL or ""
+    AutoTeleConfig.SelectedMap = type(decoded.SelectedMap) == "string" and decoded.SelectedMap or AutoTeleConfig.SelectedMap
+    AutoTeleConfig.DifficultyId = type(decoded.DifficultyId) == "string" and decoded.DifficultyId or AutoTeleConfig.DifficultyId
+    AutoTeleConfig.DifficultyLevel = math.clamp(tonumber(decoded.DifficultyLevel) or 2, 1, 7)
+    AutoTeleConfig.BoothNumber = math.clamp(math.floor(tonumber(decoded.BoothNumber) or 1), 1, 4)
+    AutoTeleConfig.LastHandledMatchKey = type(decoded.LastHandledMatchKey) == "string"
+        and decoded.LastHandledMatchKey or nil
+
+    if type(decoded.BoothPositions) == "table" then
+        AutoTeleConfig.BoothPositions = {}
+        for index = 1, 4 do
+            local components = decoded.BoothPositions[tostring(index)] or decoded.BoothPositions[index]
+            if type(components) == "table" and #components == 12 then
+                local valid = true
+                for _, value in ipairs(components) do
+                    if type(tonumber(value)) ~= "number" then valid = false break end
+                end
+                if valid then AutoTeleConfig.BoothPositions[tostring(index)] = components end
+            end
+        end
+    end
+
+    if type(decoded.MainToggles) == "table" then
+        for key, defaultValue in pairs(AutoTeleConfig.MainToggles) do
+            if key == "DifficultyLevel" then
+                AutoTeleConfig.MainToggles[key] = math.clamp(tonumber(decoded.MainToggles[key]) or defaultValue, 1, 7)
+            else
+                AutoTeleConfig.MainToggles[key] = decoded.MainToggles[key] == true
+            end
+        end
+    end
+    return true
+end
+
+loadAutoTeleConfig()
+
+local function saveBoothPosition(index)
+    index = math.floor(tonumber(index) or 0)
+    if index < 1 or index > 4 then return false, "Chi chap nhan buong 1 den 4." end
+    local root = getHRP()
+    if not root then return false, "Khong tim thay HumanoidRootPart." end
+    AutoTeleConfig.BoothPositions[tostring(index)] = { root.CFrame:GetComponents() }
+    local ok, message = saveAutoTeleConfig()
+    if not ok then return false, message end
+    return true, string.format("Da luu vi tri buong %d: %.1f, %.1f, %.1f.", index,
+        root.Position.X, root.Position.Y, root.Position.Z)
+end
+
+local function getBoothCFrame(index)
+    local components = AutoTeleConfig.BoothPositions[tostring(math.floor(tonumber(index) or 0))]
+    if type(components) ~= "table" or #components ~= 12 then return nil end
+    local values = {}
+    for i = 1, 12 do
+        values[i] = tonumber(components[i])
+        if not values[i] then return nil end
+    end
+    local ok, result = pcall(function() return CFrame.new(table.unpack(values)) end)
+    return ok and result or nil
+end
+
+local function saveMainToggle(key, value)
+    AutoTeleConfig.MainToggles = AutoTeleConfig.MainToggles or {}
+    AutoTeleConfig.MainToggles[key] = value
+    AutoTeleConfig.MainToggles.DifficultyLevel = AutoTeleConfig.DifficultyLevel
+    saveAutoTeleConfig()
 end
 
 local function trim(value)
@@ -3165,7 +3278,8 @@ do
         })
         logo.Visible = false
 
-        makeDraggable(header, window)
+        -- The main window is moved from its outer border only. The header and inner
+        -- controls remain available for clicks; the content area is reserved for scrolling.
         makeDraggable(logo, logo)
 
         local resizeCorners = {
@@ -3534,14 +3648,24 @@ do
             end)
         end
 
-        -- Keo cua so tu vung nen cua noi dung va thanh tab, ngoai header.
-        -- Cac nut/tab con van nhan click rieng, khong bi doi thanh thao tac keo.
-        makeDraggable(content, window)
-        makeDraggable(sidebar, window)
+        -- Drag handles are thin strips on the window border. Scrolling inside pages
+        -- never moves the whole menu.
+        local borderDragHandles = {
+            { Name = "TopBorderDrag", Position = UDim2.new(0, 24, 0, 0), Size = UDim2.new(1, -150, 0, 10) },
+            { Name = "LeftBorderDrag", Position = UDim2.new(0, 0, 0, 24), Size = UDim2.new(0, 10, 1, -48) },
+            { Name = "RightBorderDrag", Position = UDim2.new(1, -10, 0, 24), Size = UDim2.new(0, 10, 1, -48) },
+            { Name = "BottomBorderDrag", Position = UDim2.new(0, 24, 1, -10), Size = UDim2.new(1, -48, 0, 10) },
+        }
+        for _, edge in ipairs(borderDragHandles) do
+            local handle = newInstance("TextButton", {
+                Name = edge.Name, Position = edge.Position, Size = edge.Size,
+                BackgroundTransparency = 1, BorderSizePixel = 0, Text = "",
+                AutoButtonColor = false, Active = true, Selectable = false, ZIndex = 90,
+            }, window)
+            makeDraggable(handle, window)
+        end
 
-        local tabNames = isMobileLayout
-            and { "MAIN", "TARGET", "MACRO", "WEBHOOK", "PERF", "INFO" }
-            or { "MAIN", "TARGET", "MACRO", "WEBHOOK", "PERF", "INFO" }
+        local tabNames = { "MAIN", "TARGET", "MACRO", "WEBHOOK", "PERF", "SETTING", "OBBY" }
         local tabButtons = {}
         local tabFrames = {}
 
@@ -3555,9 +3679,9 @@ do
                 })
             tabButtons[index] = tabButton
 
-            -- MAIN va TARGET deu la ScrollingFrame: automation co the dai hon viewport,
-            -- khong tran khoi cua so va khong de menu bi keo dai theo noi dung.
-            local scrollableTab = index == 1 or index == 2 or index == 4
+            -- MAIN/TARGET/MACRO/WEBHOOK/PERF/OBBY all scroll inside the content viewport.
+            -- SETTING is a normal frame because it owns a dedicated ScrollingFrame inside.
+            local scrollableTab = index ~= 6
             local frameClass = scrollableTab and "ScrollingFrame" or "Frame"
             local frameProperties = {
                 Size = UDim2.new(1, 0, 1, 0),
@@ -3566,23 +3690,17 @@ do
                 Active = true,
             }
             if scrollableTab then
-                local canvasHeight = index == 1 and 560 or (index == 2 and 540 or 700)
-                frameProperties.CanvasSize = UDim2.new(0, 0, 0, canvasHeight)
+                frameProperties.CanvasSize = UDim2.new(0, 0, 0, 0)
                 frameProperties.ScrollBarThickness = 4
                 frameProperties.ScrollBarImageColor3 = C.ACCENT
                 frameProperties.ScrollingDirection = Enum.ScrollingDirection.Y
+                frameProperties.ScrollingEnabled = true
                 frameProperties.Active = true
                 frameProperties.ClipsDescendants = true
-                frameProperties.AutomaticCanvasSize = Enum.AutomaticSize.None
+                frameProperties.AutomaticCanvasSize = Enum.AutomaticSize.Y
             end
             local frame = newInstance(frameClass, frameProperties, content)
             tabFrames[index] = frame
-        end
-
-        -- Register drag on each tab frame only after tabFrames has been created.
-        -- Registering earlier referenced a nil/global tabFrames and aborted GUI:Build.
-        for _, tabFrame in ipairs(tabFrames) do
-            makeDraggable(tabFrame, window)
         end
 
         local function switchTab(index)
@@ -3654,7 +3772,7 @@ do
             Font = Enum.Font.GothamBold, TextSize = 10, Color = C.ACCENT,
         })
 
-        local selectedDifficultyLevel = 1
+        local selectedDifficultyLevel = math.clamp(tonumber(AutoTeleConfig.DifficultyLevel) or 2, 1, 7)
         local difficultyNames = {
             [1] = "LEVEL 1  •  EASY",
             [2] = "LEVEL 2  •  NORMAL",
@@ -3700,6 +3818,9 @@ do
             levelButton.LayoutOrder = level
             levelButton.Activated:Connect(function()
                 selectedDifficultyLevel = level
+                AutoTeleConfig.DifficultyLevel = level
+                AutoTeleConfig.MainToggles.DifficultyLevel = level
+                saveAutoTeleConfig()
                 difficultyButton.Text = difficultyNames[level] .. "   ▼"
                 difficultyList.Visible = false
                 setStatus(uiLanguage == "VI"
@@ -4960,15 +5081,16 @@ do
         }
 
         -- ============================================================
-        -- TAB INFORMATION + SETTING / DEVICE PROFILE
+        -- TAB SETTING / SYSTEM INFORMATION / DEVICE PROFILE
         -- ============================================================
         local infoTab = tabFrames[6]
         local compactInfoLayout = isMobileLayout or (window.AbsoluteSize.X - currentSidebarWidth) < 560
         local infoScroll = newInstance("ScrollingFrame", {
             Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, BorderSizePixel = 0,
             ScrollBarThickness = 4, ScrollBarImageColor3 = C.ACCENT,
-            Active = compactInfoLayout, ScrollingEnabled = compactInfoLayout,
-            CanvasSize = compactInfoLayout and UDim2.new(0, 0, 0, 545) or UDim2.new(0, 0, 1, 0),
+            Active = true, ScrollingEnabled = true,
+            CanvasSize = UDim2.new(0, 0, 0, 760),
+            AutomaticCanvasSize = Enum.AutomaticSize.Y,
         }, infoTab)
         local infoPanel = newInstance("Frame", {
             Position = compactInfoLayout and UDim2.new(0, 10, 0, 10) or UDim2.new(0, 10, 0, 12),
@@ -4992,7 +5114,7 @@ do
         local settingTab = infoTab
         local settingPanel = newInstance("Frame", {
             Position = compactInfoLayout and UDim2.new(0, 10, 0, 170) or UDim2.new(0.44, 2, 0, 12),
-            Size = compactInfoLayout and UDim2.new(1, -20, 0, 360) or UDim2.new(0.56, -14, 1, -24),
+            Size = compactInfoLayout and UDim2.new(1, -20, 0, 530) or UDim2.new(0.56, -14, 0, 560),
             BackgroundColor3 = C.PANEL, BorderSizePixel = 0,
         }, infoScroll)
         addCorner(settingPanel, 11)
@@ -5150,6 +5272,142 @@ do
             refreshSystemInfo()
             notify(uiLanguage == "VI" and "Đã cập nhật thông tin thiết bị." or "Device information refreshed.", C.ACCENT)
         end)
+
+        makeLabel(settingPanel, "TELEPORT / GUI RESTORE", UDim2.new(0, 14, 0, 270),
+            UDim2.new(1, -28, 0, 18), { Font = Enum.Font.GothamBold, TextSize = 10, Color = C.ACCENT })
+        local autoRestoreGUISetter, getAutoRestoreGUI
+        autoRestoreGUISetter, getAutoRestoreGUI = makeToggle(settingPanel, "AUTO REOPEN GUI AFTER TELEPORT",
+            UDim2.new(0, 14, 0, 292), function(enabled)
+                if callbacks and callbacks.onAutoRestoreGUIChanged then
+                    local ok, message = callbacks.onAutoRestoreGUIChanged(enabled)
+                    if not ok then return false, message end
+                else
+                    AutoTeleConfig.AutoRestoreGUI = enabled == true
+                    local ok, message = saveAutoTeleConfig()
+                    if not ok then return false, message end
+                end
+                return true, enabled
+                    and "Auto Reopen da bat. Can Raw Loader URL va queue_on_teleport de tu nap lai script."
+                    or "Auto Reopen da tat."
+            end)
+        autoRestoreGUISetter(AutoTeleConfig.AutoRestoreGUI, true)
+        makeLabel(settingPanel, "RAW LOADER URL (raw link chay lai script chinh)",
+            UDim2.new(0, 14, 0, 326), UDim2.new(1, -28, 0, 16), { TextSize = 8, Color = C.DIM })
+        local loaderURLBox = makeTextBox(settingPanel, "https://raw.githubusercontent.com/your-name/your-repo/main/Loader.lua",
+            UDim2.new(0, 14, 0, 345), UDim2.new(1, -28, 0, 29))
+        loaderURLBox.Text = AutoTeleConfig.LoaderURL or ""
+        loaderURLBox:SetAttribute("ChenFuWeiNoLocalize", true)
+        local saveLoaderURLButton = makeButton(settingPanel, "SAVE LOADER URL",
+            UDim2.new(0, 14, 0, 380), UDim2.new(1, -28, 0, 27), { Background = C.BUTTON, TextSize = 9 })
+        saveLoaderURLButton.Activated:Connect(function()
+            local value = trim(loaderURLBox.Text)
+            local ok, message
+            if callbacks and callbacks.onSaveLoaderURL then
+                ok, message = callbacks.onSaveLoaderURL(value)
+            else
+                if value ~= "" and not value:match("^https://") then
+                    ok, message = false, "Loader URL phai bat dau bang https://."
+                else
+                    AutoTeleConfig.LoaderURL = value
+                    ok, message = saveAutoTeleConfig()
+                end
+            end
+            notify(ok and "Da luu Loader URL." or tostring(message), ok and C.GREEN or C.YELLOW)
+        end)
+
+        makeLabel(settingPanel, "FOUR CLASSIC BOOTH POSITIONS", UDim2.new(0, 14, 0, 414),
+            UDim2.new(1, -28, 0, 18), { Font = Enum.Font.GothamBold, TextSize = 10, Color = C.ACCENT })
+        local boothPositionStatus = makeLabel(settingPanel, "Saved: 0 / 4",
+            UDim2.new(0, 14, 0, 435), UDim2.new(1, -28, 0, 18), { TextSize = 9, Color = C.DIM })
+        local function refreshBoothPositionStatus()
+            local count = 0
+            for index = 1, 4 do
+                if getBoothCFrame(index) then count += 1 end
+            end
+            boothPositionStatus.Text = string.format("Saved booth positions: %d / 4", count)
+        end
+        local setupBoothsButton = makeButton(settingPanel, "SET BOOTH POSITIONS (1 → 4)",
+            UDim2.new(0, 14, 0, 458), UDim2.new(1, -28, 0, 29), { Background = C.GREEN_DARK, TextSize = 9 })
+        local resetBoothsButton = makeButton(settingPanel, "RESET ALL BOOTH POSITIONS",
+            UDim2.new(0, 14, 0, 493), UDim2.new(1, -28, 0, 25), { Background = C.RED_DARK, TextSize = 8 })
+
+        local function openBoothSetupWizard()
+            local oldOverlay = screen:FindFirstChild("BoothSetupOverlay")
+            if oldOverlay then oldOverlay:Destroy() end
+            window.Visible = false
+            local overlay = newInstance("Frame", {
+                Name = "BoothSetupOverlay", Size = UDim2.fromScale(1, 1),
+                BackgroundColor3 = Color3.fromRGB(4, 7, 12), BackgroundTransparency = 0.32,
+                BorderSizePixel = 0, ZIndex = 140, Active = false,
+            }, screen)
+            local card = newInstance("Frame", {
+                AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+                Size = UDim2.new(0, 310, 0, 190), BackgroundColor3 = C.PANEL,
+                BorderSizePixel = 0, ZIndex = 141,
+            }, overlay)
+            addCorner(card, 12)
+            addStroke(card, C.ACCENT, 1)
+            local step = 1
+            local title = makeLabel(card, "SET BOOTH 1", UDim2.new(0, 14, 0, 14),
+                UDim2.new(1, -28, 0, 24), { Font = Enum.Font.GothamBold, TextSize = 14, Color = C.ACCENT })
+            title.ZIndex = 142
+            local instruction = makeLabel(card, "Walk inside Booth 1, then save your current position.",
+                UDim2.new(0, 14, 0, 46), UDim2.new(1, -28, 0, 42),
+                { TextSize = 10, Color = C.TEXT, Wrapped = true, YAlign = Enum.TextYAlignment.Top })
+            instruction.ZIndex = 142
+            local status = makeLabel(card, "Step 1 of 4", UDim2.new(0, 14, 0, 92),
+                UDim2.new(1, -28, 0, 18), { TextSize = 9, Color = C.DIM })
+            status.ZIndex = 142
+            local saveButton = makeButton(card, "SAVE CURRENT POSITION", UDim2.new(0, 14, 0, 119),
+                UDim2.new(1, -28, 0, 30), { Background = C.GREEN_DARK, TextSize = 9, ZIndex = 143 })
+            local cancelButton = makeButton(card, "CANCEL", UDim2.new(0, 14, 0, 155),
+                UDim2.new(1, -28, 0, 24), { Background = C.BUTTON, TextSize = 8, ZIndex = 143 })
+            cancelButton.Activated:Connect(function()
+                overlay:Destroy()
+                window.Visible = true
+                refreshBoothPositionStatus()
+            end)
+            saveButton.Activated:Connect(function()
+                local ok, message
+                if callbacks and callbacks.onSaveBoothPosition then
+                    ok, message = callbacks.onSaveBoothPosition(step)
+                else
+                    ok, message = false, "Save Booth callback is unavailable."
+                end
+                if not ok then
+                    status.Text = tostring(message or "Could not save this position.")
+                    status.TextColor3 = C.RED
+                    return
+                end
+                if step >= 4 then
+                    overlay:Destroy()
+                    window.Visible = true
+                    refreshBoothPositionStatus()
+                    notify("Da luu du 4 vi tri buong Classic.", C.GREEN)
+                    return
+                end
+                step += 1
+                title.Text = "SET BOOTH " .. tostring(step)
+                instruction.Text = "Walk inside Booth " .. tostring(step) .. ", then save your current position."
+                status.Text = "Step " .. tostring(step) .. " of 4"
+                status.TextColor3 = C.DIM
+                saveButton.Text = "SAVE BOOTH " .. tostring(step)
+            end)
+        end
+        setupBoothsButton.Activated:Connect(openBoothSetupWizard)
+        resetBoothsButton.Activated:Connect(function()
+            local ok, message
+            if callbacks and callbacks.onResetBoothPositions then
+                ok, message = callbacks.onResetBoothPositions()
+            else
+                AutoTeleConfig.BoothPositions = {}
+                ok, message = saveAutoTeleConfig()
+            end
+            refreshBoothPositionStatus()
+            notify(ok and "Da xoa 4 vi tri buong." or tostring(message), ok and C.GREEN or C.YELLOW)
+        end)
+        refreshBoothPositionStatus()
+
         -- Language selector intentionally removed: this build uses English UI only.
         local notificationsCard = newInstance("Frame", {
             Position = UDim2.new(0, 10, 0, 80), Size = UDim2.new(1, -20, 0, 38),
@@ -5166,6 +5424,271 @@ do
         end)
         notificationsSetter(notificationsEnabled, true)
         refreshSystemInfo()
+
+        -- ============================================================
+        -- TAB OBBY: CLASSIC BOOTH / MAP / DIFFICULTY AUTO TELE
+        -- ============================================================
+        local obbyTab = tabFrames[7]
+        local obbyPanel = newInstance("Frame", {
+            Position = UDim2.new(0, 12, 0, 12), Size = UDim2.new(1, -24, 0, 545),
+            BackgroundColor3 = C.PANEL, BorderSizePixel = 0,
+        }, obbyTab)
+        addCorner(obbyPanel, 11)
+        addStroke(obbyPanel, Color3.fromRGB(57, 78, 110), 1)
+        makeLabel(obbyPanel, "CLASSIC AUTO TELE", UDim2.new(0, 14, 0, 12),
+            UDim2.new(1, -28, 0, 22), { Font = Enum.Font.GothamBold, TextSize = 12, Color = C.ACCENT })
+        makeLabel(obbyPanel, "Choose a map, API difficulty and one of the four saved booth positions.",
+            UDim2.new(0, 14, 0, 38), UDim2.new(1, -28, 0, 26),
+            { TextSize = 9, Color = C.DIM, Wrapped = true })
+
+        local mapOptions = {
+            "Dojo Dynasty", "Winter Wonderland", "Volcanic Vengeance",
+            "Fantasy Frontier", "Aqua Ambush",
+        }
+        local selectedMapName = AutoTeleConfig.SelectedMap or "Volcanic Vengeance"
+        local selectedDifficultyId = AutoTeleConfig.DifficultyId or "dif_normal"
+        local selectedBoothNumber = math.clamp(tonumber(AutoTeleConfig.BoothNumber) or 1, 1, 4)
+        local difficultyOptions = {
+            { Name = "Easy", Id = "dif_easy", Level = 1 },
+            { Name = "Normal", Id = "dif_normal", Level = 2 },
+            { Name = "Hard", Id = "dif_hard", Level = 3 },
+            { Name = "Insane", Id = "dif_insane", Level = 4 },
+            { Name = "Impossible", Id = "dif_impossible", Level = 5 },
+            { Name = "Apocalypse", Id = "dif_apocalypse", Level = 6 },
+            { Name = "Hell", Id = "dif_hell", Level = 7 },
+        }
+        local function getDifficultyName(id)
+            for _, item in ipairs(difficultyOptions) do if item.Id == id then return item.Name end end
+            return "Normal"
+        end
+
+        makeLabel(obbyPanel, "MAP", UDim2.new(0, 14, 0, 72), UDim2.new(0, 70, 0, 18),
+            { TextSize = 9, Color = C.DIM })
+        local mapDropdownButton = makeButton(obbyPanel, selectedMapName .. "   ▼",
+            UDim2.new(0, 14, 0, 92), UDim2.new(1, -112, 0, 30),
+            { Background = C.BUTTON, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left })
+        mapDropdownButton.TextXAlignment = Enum.TextXAlignment.Left
+        newInstance("UIPadding", { PaddingLeft = UDim.new(0, 8) }, mapDropdownButton)
+        local mapRefreshButton = makeButton(obbyPanel, "↻",
+            UDim2.new(1, -88, 0, 92), UDim2.new(0, 32, 0, 30), { Background = C.BUTTON, TextSize = 15 })
+        local mapOptionsList = newInstance("ScrollingFrame", {
+            Position = UDim2.new(0, 14, 0, 124), Size = UDim2.new(1, -28, 0, 110),
+            BackgroundColor3 = C.INPUT, BorderSizePixel = 0, Visible = false,
+            ScrollBarThickness = 3, ScrollBarImageColor3 = C.ACCENT,
+            CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+            Active = true, ScrollingEnabled = true, ZIndex = 40,
+        }, obbyPanel)
+        addCorner(mapOptionsList, 6)
+        newInstance("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }, mapOptionsList)
+        newInstance("UIPadding", { PaddingTop = UDim.new(0, 3), PaddingLeft = UDim.new(0, 3), PaddingRight = UDim.new(0, 3) }, mapOptionsList)
+        local function saveAutoTeleSelection()
+            AutoTeleConfig.SelectedMap = selectedMapName
+            AutoTeleConfig.DifficultyId = selectedDifficultyId
+            AutoTeleConfig.BoothNumber = selectedBoothNumber
+            for _, item in ipairs(difficultyOptions) do
+                if item.Id == selectedDifficultyId then
+                    AutoTeleConfig.DifficultyLevel = item.Level
+                    AutoTeleConfig.MainToggles.DifficultyLevel = item.Level
+                    break
+                end
+            end
+            saveAutoTeleConfig()
+        end
+        local function refreshMapOptions()
+            local found = {}
+            for _, name in ipairs(mapOptions) do found[name] = true end
+            -- Add visible map-card labels from the live game UI when available.
+            for _, node in ipairs(PlayerGui:GetDescendants()) do
+                if node:IsA("TextLabel") or node:IsA("TextButton") then
+                    if isVisibleGui(node) then
+                        local text = trim(tostring(node.Text or ""))
+                        local parent = node.Parent
+                        local cardLike = false
+                        for _ = 1, 4 do
+                            if not parent or parent == PlayerGui then break end
+                            local parentName = tostring(parent.Name or ""):lower()
+                            if parentName:find("map", 1, true) or parentName:find("stage", 1, true) then
+                                cardLike = true
+                                break
+                            end
+                            parent = parent.Parent
+                        end
+                        if cardLike and #text >= 3 and #text <= 48
+                            and not text:lower():find("start game", 1, true)
+                            and not text:lower():find("classic", 1, true)
+                            and not text:lower():find("difficulty", 1, true) then
+                            found[text] = true
+                        end
+                    end
+                end
+            end
+            local result = {}
+            for name in pairs(found) do table.insert(result, name) end
+            table.sort(result)
+            mapOptions = result
+            for _, child in ipairs(mapOptionsList:GetChildren()) do
+                if child:IsA("TextButton") then child:Destroy() end
+            end
+            for index, name in ipairs(mapOptions) do
+                local option = makeButton(mapOptionsList, name,
+                    UDim2.new(), UDim2.new(1, -2, 0, 26), { Background = C.PANEL, TextSize = 9, ZIndex = 41 })
+                option.LayoutOrder = index
+                option.Activated:Connect(function()
+                    selectedMapName = name
+                    mapDropdownButton.Text = name .. "   ▼"
+                    mapOptionsList.Visible = false
+                    saveAutoTeleSelection()
+                    setStatus("Da chon map: " .. name, C.GREEN)
+                end)
+            end
+        end
+        refreshMapOptions()
+        mapDropdownButton.Activated:Connect(function()
+            mapOptionsList.Visible = not mapOptionsList.Visible
+            if mapOptionsList.Visible then refreshMapOptions() end
+        end)
+        mapRefreshButton.Activated:Connect(function()
+            refreshMapOptions()
+            setStatus("Da quet lai danh sach map dang hien thi. Neu map picker chua mo, hay mo no roi Refresh.", C.ACCENT)
+        end)
+
+        makeLabel(obbyPanel, "DIFFICULTY (API)", UDim2.new(0, 14, 0, 242), UDim2.new(1, -28, 0, 18),
+            { TextSize = 9, Color = C.DIM })
+        local difficultyDropdownButton = makeButton(obbyPanel, getDifficultyName(selectedDifficultyId) .. "   ▼",
+            UDim2.new(0, 14, 0, 262), UDim2.new(1, -28, 0, 30), { Background = C.BUTTON, TextSize = 9 })
+        local difficultyOptionsList = newInstance("ScrollingFrame", {
+            Position = UDim2.new(0, 14, 0, 294), Size = UDim2.new(1, -28, 0, 115),
+            BackgroundColor3 = C.INPUT, BorderSizePixel = 0, Visible = false,
+            ScrollBarThickness = 3, ScrollBarImageColor3 = C.ACCENT,
+            CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+            Active = true, ScrollingEnabled = true, ZIndex = 40,
+        }, obbyPanel)
+        addCorner(difficultyOptionsList, 6)
+        newInstance("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }, difficultyOptionsList)
+        for index, item in ipairs(difficultyOptions) do
+            local option = makeButton(difficultyOptionsList, item.Name .. "  (" .. item.Id .. ")",
+                UDim2.new(), UDim2.new(1, -2, 0, 25), { Background = C.PANEL, TextSize = 9, ZIndex = 41 })
+            option.LayoutOrder = index
+            option.Activated:Connect(function()
+                selectedDifficultyId = item.Id
+                difficultyDropdownButton.Text = item.Name .. "   ▼"
+                difficultyOptionsList.Visible = false
+                selectedDifficultyLevel = item.Level
+                difficultyButton.Text = difficultyNames[item.Level] .. "   ▼"
+                saveAutoTeleSelection()
+                setStatus("Da chon API difficulty: " .. item.Id, C.GREEN)
+            end)
+        end
+        difficultyDropdownButton.Activated:Connect(function()
+            difficultyOptionsList.Visible = not difficultyOptionsList.Visible
+        end)
+
+        makeLabel(obbyPanel, "CLASSIC BOOTH CAPACITY", UDim2.new(0, 14, 0, 418), UDim2.new(1, -28, 0, 18),
+            { TextSize = 9, Color = C.DIM })
+        local boothButtons = {}
+        local function refreshBoothButtons()
+            for index, button in ipairs(boothButtons) do
+                local saved = getBoothCFrame(index) ~= nil
+                button.Text = tostring(index) .. " PLAYER" .. (saved and "  ✓" or "  •")
+                button.BackgroundColor3 = selectedBoothNumber == index and C.GREEN_DARK or C.BUTTON
+                button.TextColor3 = selectedBoothNumber == index and C.GREEN or C.TEXT
+            end
+        end
+        for index = 1, 4 do
+            local boothButton = makeButton(obbyPanel, tostring(index) .. " PLAYER",
+                UDim2.new((index - 1) * 0.25, 14, 0, 442), UDim2.new(0.25, -18, 0, 30),
+                { Background = C.BUTTON, TextSize = 8 })
+            boothButtons[index] = boothButton
+            boothButton.Activated:Connect(function()
+                selectedBoothNumber = index
+                saveAutoTeleSelection()
+                refreshBoothButtons()
+                setStatus("Da chon buong Classic " .. tostring(index) .. " nguoi.", C.GREEN)
+            end)
+        end
+        refreshBoothButtons()
+        local autoTeleSetter, getAutoTele
+        autoTeleSetter, getAutoTele = makeToggle(obbyPanel, "AUTO TELE / AUTO QUEUE",
+            UDim2.new(0, 14, 0, 482), function(enabled)
+                if callbacks.onAutoTeleChanged then
+                    local ok, message = callbacks.onAutoTeleChanged(enabled)
+                    if not ok then return false, message end
+                else
+                    return false, "Auto Tele controller chua duoc khoi tao."
+                end
+                return true, enabled and "Auto Tele da bat." or "Auto Tele da tat."
+            end)
+        autoTeleSetter(AutoTeleConfig.Enabled, true)
+        local autoTeleStatusLabel = makeLabel(obbyPanel, "STATUS: " .. (AutoTeleConfig.Enabled and "RESTORE PENDING" or "OFF"),
+            UDim2.new(0, 14, 0, 515), UDim2.new(1, -28, 0, 18), { TextSize = 8, Color = C.DIM })
+
+        self._api.setAutoTeleStatus = function(message, ok)
+            if autoTeleStatusLabel and autoTeleStatusLabel.Parent then
+                autoTeleStatusLabel.Text = "STATUS: " .. tostring(message or "")
+                autoTeleStatusLabel.TextColor3 = ok == false and C.RED or (ok == true and C.GREEN or C.DIM)
+            end
+        end
+        self._api.refreshBoothPositionStatus = refreshBoothPositionStatus
+        self._api.setAutoTeleUI = function(enabled, silent)
+            autoTeleSetter(enabled == true, silent == true)
+        end
+        self._api.setAutoRestoreGUIUI = function(enabled, silent)
+            autoRestoreGUISetter(enabled == true, silent == true)
+        end
+        self._api.setMainDifficultyLevel = function(level)
+            level = math.clamp(math.floor(tonumber(level) or 2), 1, 7)
+            selectedDifficultyLevel = level
+            AutoTeleConfig.DifficultyLevel = level
+            AutoTeleConfig.MainToggles.DifficultyLevel = level
+            difficultyButton.Text = difficultyNames[level] .. "   ▼"
+            for _, item in ipairs(difficultyOptions) do
+                if item.Level == level then
+                    selectedDifficultyId = item.Id
+                    difficultyDropdownButton.Text = item.Name .. "   ▼"
+                    break
+                end
+            end
+            saveAutoTeleSelection()
+        end
+        self._api.setMainToggleUI = function(name, enabled, silent)
+            local setters = {
+                AutoDifficulty = autoDifficultySetter,
+                AutoPlayAgain = autoPlayAgainSetter,
+                AutoSkip = autoSkipSetter,
+                AutoAbility = autoAbilitySetter,
+                AntiAFK = antiAfkSetter,
+            }
+            local setter = setters[name]
+            if setter then setter(enabled == true, silent == true) end
+        end
+        self._api.restoreMainToggles = function(settings)
+            settings = type(settings) == "table" and settings or {}
+            local level = math.clamp(tonumber(settings.DifficultyLevel or settings.AutoDifficultyLevel) or AutoTeleConfig.MainToggles.DifficultyLevel or 2, 1, 7)
+            self._api.setMainDifficultyLevel(level)
+            -- Restore persistent automation toggles only. Macro Record/Play is intentionally
+            -- excluded so a teleport cannot accidentally replay an old macro.
+            local fields = { "AutoDifficulty", "AutoSkip", "AutoAbility", "AutoPlayAgain", "AntiAFK" }
+            for _, name in ipairs(fields) do
+                local enabled = settings[name] == true
+                if name == "AutoPlayAgain" and AutoTeleConfig.Enabled then enabled = false end
+                self._api.setMainToggleUI(name, enabled, true)
+                local callbackByName = {
+                    AutoDifficulty = callbacks.onAutoDifficultyChanged,
+                    AutoSkip = callbacks.onAutoSkipChanged,
+                    AutoAbility = callbacks.onAutoAbilityChanged,
+                    AutoPlayAgain = callbacks.onAutoPlayAgainChanged,
+                    AntiAFK = callbacks.onAntiAFKChanged,
+                }
+                local callback = callbackByName[name]
+                if callback then
+                    local ok, message = callback(enabled)
+                    if ok == false then
+                        self._api.setMainToggleUI(name, false, true)
+                        warn("[DUY Restore] " .. name .. ": " .. tostring(message))
+                    end
+                end
+            end
+        end
 
         local function refreshAdaptivePanelLayout()
             if not window or not window.Parent then return end
@@ -5189,26 +5712,26 @@ do
             end
 
             compactInfoLayout = narrow
+            -- INFO chứa Setting cao hơn viewport; luôn cuộn nội dung bên trong,
+            -- không kéo cửa sổ khi người dùng vuốt trong menu.
+            infoScroll.CanvasSize = UDim2.new(0, 0, 0, 760)
+            infoScroll.ScrollingEnabled, infoScroll.Active = true, true
             if narrow then
-                infoScroll.CanvasSize = UDim2.new(0, 0, 0, 545)
-                infoScroll.ScrollingEnabled, infoScroll.Active = true, true
                 infoPanel.Position = UDim2.new(0, 10, 0, 10)
                 infoPanel.Size = UDim2.new(1, -20, 0, 150)
                 infoText.Size = UDim2.new(1, -28, 0, 70)
                 infoDisclaimer.Position = UDim2.new(0, 14, 0, 120)
                 infoDisclaimer.Size = UDim2.new(1, -28, 0, 24)
                 settingPanel.Position = UDim2.new(0, 10, 0, 170)
-                settingPanel.Size = UDim2.new(1, -20, 0, 360)
+                settingPanel.Size = UDim2.new(1, -20, 0, 560)
             else
-                infoScroll.CanvasSize = UDim2.new(0, 0, 1, 0)
-                infoScroll.ScrollingEnabled, infoScroll.Active = false, false
                 infoPanel.Position = UDim2.new(0, 10, 0, 12)
                 infoPanel.Size = UDim2.new(0.43, -16, 1, -24)
                 infoText.Size = UDim2.new(1, -28, 0, 190)
                 infoDisclaimer.Position = UDim2.new(0, 14, 0, 250)
                 infoDisclaimer.Size = UDim2.new(1, -28, 0, 42)
                 settingPanel.Position = UDim2.new(0.44, 2, 0, 12)
-                settingPanel.Size = UDim2.new(0.56, -14, 1, -24)
+                settingPanel.Size = UDim2.new(0.56, -14, 0, 560)
             end
         end
         local adaptiveLayoutConnection = window:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
@@ -10985,8 +11508,488 @@ local DIFFICULTY_IDS = {
     [4] = "dif_insane",
     [5] = "dif_impossible",
     [6] = "dif_apocalypse",
-    [7] = "dif_hell", -- ID suy ra tu nhan Hell; can server xac nhan thuc te.
+    [7] = "dif_hell", -- ID Hell giu nguyen theo API mapping da co trong script.
 }
+
+-- ============================================================
+-- CLASSIC BOOTH AUTO TELE CONTROLLER
+-- Su dung vi tri do nguoi dung tu luu + Humanoid:MoveTo/Pathfinding.
+-- Khong dung CFrame teleport de di chuyen nhan vat.
+-- ============================================================
+local GTD_LOBBY_PLACE_ID = 108533757090220 -- Roblox root place ID for Garden Tower Defense.
+local AutoTeleController = {
+    Enabled = false,
+    Running = false,
+    Status = "OFF",
+    _runToken = 0,
+    _lastEndedContext = nil,
+    _lastMapAttempt = 0,
+    _lastMoveAttempt = 0,
+    _reloadQueued = false,
+}
+
+-- Teleport() co the that bai bat dong bo; mo khoa match key de runner thu lai.
+pcall(function()
+    AutoTeleController._teleportFailureConnection = TeleportService.TeleportInitFailed:Connect(function(player, teleportResult, errorMessage, placeId)
+        if player ~= LP or (tonumber(placeId) and tonumber(placeId) ~= GTD_LOBBY_PLACE_ID) then return end
+        if not AutoTeleConfig.Enabled or destroyed then return end
+        AutoTeleConfig.LastHandledMatchKey = nil
+        AutoTeleController._reloadQueued = false
+        saveAutoTeleConfig()
+        AutoTeleController:_setStatus(
+            "Teleport ve Lobby that bai (" .. tostring(teleportResult) .. "): " .. tostring(errorMessage)
+                .. ". Se thu lai.", false)
+        task.delay(2, function()
+            if AutoTeleConfig.Enabled and not destroyed and not AutoTeleController.Running then
+                AutoTeleController:SetEnabled(true)
+            end
+        end)
+    end)
+end)
+
+local function getGTDAPI()
+    local environment = _G
+    if type(getgenv) == "function" then
+        local ok, result = pcall(getgenv)
+        if ok and type(result) == "table" then environment = result end
+    end
+    return type(environment.GTD) == "table" and environment.GTD or nil
+end
+
+local function getQueueOnTeleportFunction()
+    if type(queue_on_teleport) == "function" then return queue_on_teleport end
+    if type(queueonteleport) == "function" then return queueonteleport end
+    if type(syn) == "table" and type(syn.queue_on_teleport) == "function" then return syn.queue_on_teleport end
+    if type(fluxus) == "table" and type(fluxus.queue_on_teleport) == "function" then return fluxus.queue_on_teleport end
+    return nil
+end
+
+function AutoTeleController:QueueMainScriptReload()
+    if not AutoTeleConfig.AutoRestoreGUI then
+        return false, "Auto Reopen GUI dang tat trong Setting."
+    end
+    local url = trim(AutoTeleConfig.LoaderURL)
+    if url == "" or not url:match("^https://") then
+        return false, "Hay nhap va SAVE RAW LOADER URL trong Setting truoc khi teleport."
+    end
+    local queueFunction = getQueueOnTeleportFunction()
+    if type(queueFunction) ~= "function" then
+        return false, "Executor khong co queue_on_teleport; khong the tu mo lai script sau teleport."
+    end
+    local queuedSource = string.format(
+        'task.wait(3); local ok, err = pcall(function() loadstring(game:HttpGet(%q))() end); if not ok then warn("DUY Auto Reopen: " .. tostring(err)) end',
+        url
+    )
+    local ok, err = pcall(queueFunction, queuedSource)
+    if not ok then return false, "Khong queue duoc loader: " .. tostring(err) end
+    self._reloadQueued = true
+    return true, "Da xep lich tu nap lai menu sau teleport."
+end
+
+local function getVisibleButtonText(button)
+    if not button then return "" end
+    if button:IsA("TextButton") then return trim(button.Text) end
+    for _, child in ipairs(button:GetDescendants()) do
+        if child:IsA("TextLabel") or child:IsA("TextButton") then
+            local value = trim(child.Text)
+            if value ~= "" then return value end
+        end
+    end
+    return ""
+end
+
+local function extractMapIdFromGuiObject(object)
+    local node = object
+    for _ = 1, 6 do
+        if not node or node == PlayerGui then break end
+        for _, attributeName in ipairs({ "MapId", "MapID", "mapId", "map_id", "Id", "ID" }) do
+            local value = node:GetAttribute(attributeName)
+            if type(value) == "string" and value:match("^map_[%w_]+$") then return value end
+        end
+        local nodeName = tostring(node.Name or "")
+        if nodeName:match("^map_[%w_]+$") then return nodeName end
+        node = node.Parent
+    end
+    return nil
+end
+
+local function findVisibleButtonByText(targetText, contains)
+    local wanted = string.lower(trim(targetText))
+    for _, object in ipairs(PlayerGui:GetDescendants()) do
+        if object:IsA("GuiButton") and isVisibleGui(object) then
+            local actual = string.lower(getVisibleButtonText(object))
+            local matches = contains and actual:find(wanted, 1, true) ~= nil or actual == wanted
+            if matches then return object end
+        end
+    end
+    return nil
+end
+
+local function isMapPickerVisible()
+    for _, object in ipairs(PlayerGui:GetDescendants()) do
+        if (object:IsA("TextLabel") or object:IsA("TextButton")) and isVisibleGui(object) then
+            local text = string.lower(trim(object.Text or ""))
+            if text:find("start game", 1, true) or text:find("pick map", 1, true)
+                or text:find("map selection", 1, true) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function isLobbyUiVisible()
+    for _, object in ipairs(PlayerGui:GetDescendants()) do
+        if (object:IsA("TextLabel") or object:IsA("TextButton")) and isVisibleGui(object) then
+            local text = string.lower(trim(object.Text or ""))
+            if text == "classic" or text:find("classic mode", 1, true)
+                or text:find("pick map", 1, true)
+                or text:find("start game", 1, true)
+                or text:find("choose a map", 1, true)
+                or text:find("main lobby", 1, true)
+                or text == "lobby" then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function isInsideClassicBooth()
+    local hasLeaveLobby, hasMaxPlayers, hasMapPicker = false, false, isMapPickerVisible()
+    for _, object in ipairs(PlayerGui:GetDescendants()) do
+        if (object:IsA("TextLabel") or object:IsA("TextButton")) and isVisibleGui(object) then
+            local text = string.lower(trim(object.Text or ""))
+            if text:find("leave lobby", 1, true) then hasLeaveLobby = true end
+            if text:find("max players", 1, true) then hasMaxPlayers = true end
+        end
+    end
+    return hasLeaveLobby or hasMaxPlayers or hasMapPicker
+end
+
+local function readVisibleRoomCapacity()
+    for _, object in ipairs(PlayerGui:GetDescendants()) do
+        if (object:IsA("TextLabel") or object:IsA("TextButton")) and isVisibleGui(object) then
+            local text = string.lower(trim(object.Text or ""))
+            local value = text:match("max%s*players?%s*[:%-]?%s*(%d+)")
+                or text:match("players?%s*[:%-]%s*(%d+)")
+            if value then
+                local count = tonumber(value)
+                if count and count >= 1 and count <= 4 then return count end
+            end
+
+            -- Chi chap nhan dang 0/1, 1/2... neu label hoac ancestor co ten lien quan
+            -- den Room/Player/Lobby; bo qua cac bo dem wave/reward nhu 3/2000.
+            local current, maximum = text:match("(%d+)%s*/%s*(%d+)")
+            if current and maximum then
+                local node = object
+                local related = false
+                for _ = 1, 5 do
+                    if not node or node == PlayerGui then break end
+                    local name = string.lower(tostring(node.Name or ""))
+                    if name:find("player", 1, true) or name:find("room", 1, true)
+                        or name:find("lobby", 1, true) or name:find("booth", 1, true) then
+                        related = true
+                        break
+                    end
+                    node = node.Parent
+                end
+                local cap = tonumber(maximum)
+                if related and cap and cap >= 1 and cap <= 4 then return cap end
+            end
+        end
+    end
+    return nil
+end
+
+local function walkToBoothCFrame(targetCFrame, shouldContinue)
+    local humanoid, root = getHumanoid(), getHRP()
+    if not humanoid or not root or humanoid.Health <= 0 then
+        return false, "Nhan vat chua san sang."
+    end
+    if movementOverrideEvent then pcall(function() movementOverrideEvent:Fire(true) end) end
+
+    local reached = false
+    local path
+    local pathOK = pcall(function()
+        path = PathfindingService:CreatePath({ AgentRadius = 2, AgentHeight = 5, AgentCanJump = true })
+        path:ComputeAsync(root.Position, targetCFrame.Position)
+    end)
+    if pathOK and path and path.Status == Enum.PathStatus.Success then
+        local waypoints = path:GetWaypoints()
+        for index = 2, #waypoints do
+            if not shouldContinue() then break end
+            local waypoint = waypoints[index]
+            humanoid:MoveTo(waypoint.Position)
+            if waypoint.Action == Enum.PathWaypointAction.Jump then humanoid.Jump = true end
+            local startAt = os.clock()
+            local arrived = false
+            local connection = humanoid.MoveToFinished:Connect(function(success) arrived = success end)
+            while shouldContinue() and os.clock() - startAt < 3.5 do
+                if (root.Position - waypoint.Position).Magnitude <= 4 then arrived = true end
+                if arrived then break end
+                task.wait(0.05)
+            end
+            pcall(function() connection:Disconnect() end)
+            if not arrived then break end
+        end
+        reached = (root.Position - targetCFrame.Position).Magnitude <= 8
+    end
+    if not reached and shouldContinue() then
+        humanoid:MoveTo(targetCFrame.Position)
+        local startAt = os.clock()
+        while shouldContinue() and os.clock() - startAt < 8 do
+            if (root.Position - targetCFrame.Position).Magnitude <= 7 then
+                reached = true
+                break
+            end
+            task.wait(0.1)
+        end
+    end
+
+    if movementOverrideEvent then pcall(function() movementOverrideEvent:Fire(false) end) end
+    return reached, reached and "Da den gan vi tri buong." or "Chua toi duoc vi tri buong; se thu lai."
+end
+
+function AutoTeleController:_setStatus(message, ok)
+    self.Status = tostring(message or "")
+    if api and api.setAutoTeleStatus then api.setAutoTeleStatus(self.Status, ok) end
+end
+
+function AutoTeleController:_selectMapAndDifficulty(gtd)
+    local mapName = trim(AutoTeleConfig.SelectedMap)
+    local difficultyId = trim(AutoTeleConfig.DifficultyId)
+    if mapName == "" or difficultyId == "" then
+        return false, "Chua chon Map hoac Difficulty trong tab OBBY."
+    end
+
+    local mapButton = findVisibleButtonByText(mapName, false)
+    local mapId = mapButton and extractMapIdFromGuiObject(mapButton) or nil
+    local selected = false
+
+    -- Prefer the GTD API when the live map card exposes a real map_ ID.
+    if mapId and type(gtd.SelectMap) == "function" then
+        local ok, response = pcall(gtd.SelectMap, mapId, difficultyId)
+        if ok and response ~= false then
+            selected = true
+            self:_setStatus("API da chon " .. mapName .. " / " .. difficultyId .. ".", true)
+        else
+            self:_setStatus("GTD.SelectMap that bai: " .. tostring(response), false)
+        end
+    end
+
+    -- UI fallback: use the visible map card itself; never invent a map ID.
+    if not selected and mapButton then
+        local ok, err = pcall(function() mapButton:Activate() end)
+        if ok then
+            selected = true
+            task.wait(0.35)
+            if type(gtd.SelectDifficulty) == "function" then
+                pcall(gtd.SelectDifficulty, difficultyId)
+            end
+        else
+            return false, "Khong bam duoc map card: " .. tostring(err)
+        end
+    end
+
+    if not selected then
+        return false, "Khong tim thay map card hien thi ten '" .. mapName .. "'. Hay mo bang Pick Map va kiem tra ten map."
+    end
+
+    -- Some builds require a separate Start Game confirmation after choosing a map.
+    task.wait(0.45)
+    local startButton = findVisibleButtonByText("start game", true)
+    if startButton then
+        local startOK, startError = pcall(function() startButton:Activate() end)
+        if not startOK then return false, "Khong bam duoc Start Game: " .. tostring(startError) end
+    end
+
+    -- Keep the existing PlaceDifficultyVote watcher aligned with this tab's API choice.
+    local level = math.clamp(tonumber(AutoTeleConfig.DifficultyLevel) or 2, 1, 7)
+    if api and api.setMainDifficultyLevel then api.setMainDifficultyLevel(level) end
+    self:_setStatus("Da gui lua chon map/difficulty; dang doi game xac nhan va vao tran.", true)
+    return true
+end
+
+function AutoTeleController:_queueReturnToLobby(matchKey)
+    local previousKey = AutoTeleConfig.LastHandledMatchKey
+    if type(matchKey) == "string" and matchKey ~= "" then
+        AutoTeleConfig.LastHandledMatchKey = matchKey
+        local saved, saveMessage = saveAutoTeleConfig()
+        if not saved then
+            AutoTeleConfig.LastHandledMatchKey = previousKey
+            self:_setStatus("Khong the luu danh dau tran ket thuc: " .. tostring(saveMessage), false)
+            return false
+        end
+    end
+
+    local queued, queueMessage = self:QueueMainScriptReload()
+    if not queued then
+        AutoTeleConfig.LastHandledMatchKey = previousKey
+        saveAutoTeleConfig()
+        self:_setStatus(queueMessage, false)
+        return false
+    end
+    self:_setStatus("Tran ket thuc. Dang chuyen ve Lobby...", true)
+    local ok, err = pcall(function()
+        TeleportService:Teleport(GTD_LOBBY_PLACE_ID, LP)
+    end)
+    if not ok then
+        self._reloadQueued = false
+        AutoTeleConfig.LastHandledMatchKey = previousKey
+        saveAutoTeleConfig()
+        self:_setStatus("Teleport ve Lobby loi: " .. tostring(err), false)
+        return false
+    end
+    return true
+end
+
+function AutoTeleController:_run(token)
+    self.Running = true
+    local lastMoveAt = 0
+    local lastMapAttemptAt = 0
+    local lastReturnAttemptAt = 0
+    local mapSubmitted = false
+    -- API GTD chi duoc dung neu game/executor da nap san; khong tai va chay Lua ben thu ba.
+    local gtd = getGTDAPI() or {}
+
+    while self.Enabled and token == self._runToken and not destroyed do
+        local activeContext = getActiveMacroMatchContext()
+        local context = activeContext or getMacroContext()
+        local startStamp = tonumber(context and context:GetAttribute("GameStartTime")) or 0
+        local endStamp = tonumber(context and context:GetAttribute("GameEndTime")) or 0
+        local baseHP = tonumber(context and context:GetAttribute("BaseHP_1"))
+        local ended = context and startStamp > 0 and (endStamp > 0 or (baseHP ~= nil and baseHP <= 0))
+        local scanSnapshot = MatchScanner and MatchScanner.GetSnapshot and MatchScanner:GetSnapshot() or nil
+        local scannerEnded = scanSnapshot and (scanSnapshot.VictoryVisible == true or scanSnapshot.DefeatVisible == true)
+        if not ended and not activeContext and scannerEnded then ended = true end
+        local matchKey
+        if context and startStamp > 0 then
+            matchKey = tostring(game.JobId) .. ":" .. tostring(context.Name) .. ":" .. tostring(startStamp)
+        elseif scannerEnded then
+            matchKey = tostring(game.JobId) .. ":scanner:" .. tostring(scanSnapshot.MatchNumber or "?")
+                .. ":" .. tostring(scanSnapshot.Result or "terminal")
+        end
+        local insideBooth = isInsideClassicBooth()
+
+        local lobby = insideBooth or isLobbyUiVisible()
+        if type(gtd.IsLobby) == "function" then
+            local lobbyOK, lobbyValue = pcall(gtd.IsLobby)
+            lobby = lobby or (lobbyOK and lobbyValue == true)
+        end
+
+        -- MatchKey duoc luu truoc teleport de khong quay ve Lobby lap vo han
+        -- neu Context cu van con trong Workspace sau khi script duoc nap lai.
+        if activeContext then
+            mapSubmitted = false
+            self:_setStatus("Dang trong tran. Cho GameEndTime / WIN / LOSS...", true)
+        elseif ended and matchKey ~= AutoTeleConfig.LastHandledMatchKey then
+            self._lastEndedContext = context
+            if os.clock() - lastReturnAttemptAt >= 5 then
+                lastReturnAttemptAt = os.clock()
+                if self:_queueReturnToLobby(matchKey) then break end
+            end
+        elseif lobby then
+            if insideBooth then
+                local observedCapacity = readVisibleRoomCapacity()
+                if not observedCapacity then
+                    self:_setStatus("Da thay giao dien buong, nhung chua doc duoc suc chua. Dang doi xac nhan.", nil)
+                    mapSubmitted = false
+                elseif observedCapacity ~= AutoTeleConfig.BoothNumber then
+                    self:_setStatus(string.format("Giao dien bao %d nguoi, can %d nguoi. Chua chon map.",
+                        observedCapacity, AutoTeleConfig.BoothNumber), false)
+                    mapSubmitted = false
+                elseif not mapSubmitted and os.clock() - lastMapAttemptAt >= 2 then
+                    lastMapAttemptAt = os.clock()
+                    local ok, message = self:_selectMapAndDifficulty(gtd)
+                    if ok then mapSubmitted = true else self:_setStatus(message, false) end
+                end
+            else
+                local boothCFrame = getBoothCFrame(AutoTeleConfig.BoothNumber)
+                if not boothCFrame then
+                    self:_setStatus("Chua luu vi tri buong " .. tostring(AutoTeleConfig.BoothNumber) .. " trong Setting.", false)
+                elseif os.clock() - lastMoveAt >= 5 then
+                    lastMoveAt = os.clock()
+                    self:_setStatus("Dang di den vi tri buong Classic " .. tostring(AutoTeleConfig.BoothNumber) .. " nguoi...", nil)
+                    local reached, message = walkToBoothCFrame(boothCFrame, function()
+                        return self.Enabled and token == self._runToken and not destroyed
+                    end)
+                    if not reached then self:_setStatus(message, false) end
+                end
+            end
+        else
+            self:_setStatus("Dang doi giao dien Lobby / Classic hien len...", nil)
+        end
+        task.wait(0.7)
+    end
+    self.Running = false
+end
+
+function AutoTeleController:SetEnabled(enabled)
+    enabled = enabled == true
+    if not enabled then
+        self.Enabled = false
+        AutoTeleConfig.Enabled = false
+        self._runToken += 1
+        saveAutoTeleConfig()
+        self:_setStatus("OFF", true)
+        return true, "Auto Tele da tat."
+    end
+
+    local booth = math.clamp(math.floor(tonumber(AutoTeleConfig.BoothNumber) or 1), 1, 4)
+    if not getBoothCFrame(booth) then
+        return false, "Hay vao Setting va luu vi tri buong " .. tostring(booth) .. " truoc."
+    end
+    if trim(AutoTeleConfig.SelectedMap) == "" then return false, "Hay chon Map trong tab OBBY." end
+    if not AutoTeleConfig.AutoRestoreGUI then
+        return false, "Hay bat AUTO REOPEN GUI trong Setting de tiep tuc sau teleport."
+    end
+    if trim(AutoTeleConfig.LoaderURL) == "" then
+        return false, "Hay nhap va SAVE RAW LOADER URL trong Setting truoc khi bat Auto Tele."
+    end
+    if type(getQueueOnTeleportFunction()) ~= "function" then
+        return false, "Executor khong ho tro queue_on_teleport; Auto Tele khong the tiep tuc sau teleport."
+    end
+    local configSaved, configMessage = saveAutoTeleConfig()
+    if not configSaved then
+        return false, "Auto Tele can writefile de luu vi tri/setting qua teleport: " .. tostring(configMessage)
+    end
+
+    -- Auto Tele thay the RestartGame de tranh hai he thong cung yeu cau tran moi.
+    if MacroEngine.AutoPlayAgainEnabled then
+        MacroEngine:SetAutoPlayAgain(false)
+        if api and api.setMainToggleUI then api.setMainToggleUI("AutoPlayAgain", false, true) end
+        saveMainToggle("AutoPlayAgain", false)
+    end
+
+    if self.Enabled and self.Running then
+        return true, "Auto Tele da dang chay."
+    end
+    self.Enabled = true
+    AutoTeleConfig.Enabled = true
+    saveAutoTeleConfig()
+    local level = math.clamp(tonumber(AutoTeleConfig.DifficultyLevel) or 2, 1, 7)
+    AutoTeleConfig.MainToggles.DifficultyLevel = level
+    MacroEngine:SetAutoDifficulty(true)
+    if api and api.setMainDifficultyLevel then api.setMainDifficultyLevel(level) end
+    if api and api.setMainToggleUI then api.setMainToggleUI("AutoDifficulty", true, true) end
+    saveMainToggle("AutoDifficulty", true)
+
+    self._runToken += 1
+    local token = self._runToken
+    task.spawn(function()
+        local ok, err = pcall(function() self:_run(token) end)
+        if not ok then
+            self.Running = false
+            self.Enabled = false
+            AutoTeleConfig.Enabled = false
+            saveAutoTeleConfig()
+            if api and api.setAutoTeleUI then api.setAutoTeleUI(false, true) end
+            self:_setStatus("Auto Tele gap loi: " .. tostring(err), false)
+        end
+    end)
+    return true, "Auto Tele da bat. Se tim dung buong, chon map/difficulty va doi tran moi."
+end
 
 function MacroEngine:SetAutoDifficulty(enabled)
     self.AutoDifficultyEnabled = enabled == true
@@ -11190,20 +12193,65 @@ callbacks.onImportMacroData = function(raw, requestedName)
     return true, keyOrError, message or "Macro imported successfully."
 end
 
+callbacks.onSaveBoothPosition = function(index)
+    local ok, message = saveBoothPosition(index)
+    if ok and api and api.refreshBoothPositionStatus then api.refreshBoothPositionStatus() end
+    return ok, message
+end
+
+callbacks.onResetBoothPositions = function()
+    AutoTeleConfig.BoothPositions = {}
+    local ok, message = saveAutoTeleConfig()
+    if api and api.refreshBoothPositionStatus then api.refreshBoothPositionStatus() end
+    return ok, ok and "Da xoa cac vi tri buong." or message
+end
+
+callbacks.onAutoTeleChanged = function(enabled)
+    local ok, message = AutoTeleController:SetEnabled(enabled)
+    if ok then
+        AutoTeleConfig.Enabled = enabled == true
+        saveAutoTeleConfig()
+    end
+    return ok, message
+end
+
+callbacks.onAutoRestoreGUIChanged = function(enabled)
+    AutoTeleConfig.AutoRestoreGUI = enabled == true
+    local ok, message = saveAutoTeleConfig()
+    return ok, ok and (enabled and "Auto Reopen da bat." or "Auto Reopen da tat.") or message
+end
+
+callbacks.onSaveLoaderURL = function(url)
+    url = trim(url)
+    if url ~= "" and not url:match("^https://") then
+        return false, "Loader URL phai bat dau bang https://."
+    end
+    AutoTeleConfig.LoaderURL = url
+    return saveAutoTeleConfig()
+end
+
 callbacks.onAutoAbilityChanged = function(enabled)
     if destroyed then return false, "Script đã đóng." end
     AutoAbilityController:SetEnabled(enabled)
+    saveMainToggle("AutoAbility", enabled == true)
     return true, enabled
         and "Auto Ability đã bật độc lập; ActivateUnitAbility không được lưu vào Macro JSON."
         or "Auto Ability đã tắt; Macro JSON không chứa Ability."
 end
 
 callbacks.onAutoDifficultyChanged = function(enabled)
-    return MacroEngine:SetAutoDifficulty(enabled)
+    local ok, message = MacroEngine:SetAutoDifficulty(enabled)
+    if ok then saveMainToggle("AutoDifficulty", enabled == true) end
+    return ok, message
 end
 
 callbacks.onAutoPlayAgainChanged = function(enabled)
-    return MacroEngine:SetAutoPlayAgain(enabled)
+    if enabled and AutoTeleConfig.Enabled then
+        return false, "Hay tat Auto Tele truoc khi bat Auto Play Again de tranh hai luong vao tran trung nhau."
+    end
+    local ok, message = MacroEngine:SetAutoPlayAgain(enabled)
+    if ok then saveMainToggle("AutoPlayAgain", enabled == true) end
+    return ok, message
 end
 
 callbacks.onGameSpeed = function(multiplier)
@@ -11230,12 +12278,23 @@ callbacks.onAutoSkipChanged = function(enabled)
     if not ok then
         return false, "SetAutoSkip lỗi: " .. tostring(result)
     end
+    saveMainToggle("AutoSkip", enabled == true)
     return true, enabled and "Đã gửi lệnh bật Auto Skip." or "Đã gửi lệnh tắt Auto Skip."
 end
 
 callbacks.onClose = function()
     if destroyed then return end
     destroyed = true -- Set first: every recurring task/callback must stop on its next check.
+    if AutoTeleController then
+        AutoTeleController.Enabled = false
+        AutoTeleController._runToken += 1
+        if AutoTeleController._teleportFailureConnection then
+            pcall(function() AutoTeleController._teleportFailureConnection:Disconnect() end)
+            AutoTeleController._teleportFailureConnection = nil
+        end
+    end
+    AutoTeleConfig.Enabled = false
+    saveAutoTeleConfig()
 
     local function shutdownStep(label, callback)
         local ok, err = pcall(callback)
@@ -11769,6 +12828,7 @@ callbacks.onAntiAFKChanged = function(enabled)
     end
 
     local message = enabled and "Anti-AFK da bat (Idled event)." or "Anti-AFK da tat."
+    saveMainToggle("AntiAFK", enabled)
     if api then
         api.setAntiAFKUI(enabled, true)
         api.setStatus(message, enabled and Color3.fromRGB(47, 163, 100) or Color3.fromRGB(133, 143, 164))
@@ -11909,6 +12969,22 @@ task.defer(function()
         api.setMacroStatus("Macro chưa sẵn sàng: " .. tostring(macroInitMessage), false)
     else
         api.setMacroStatus(macroInitMessage, MacroEngine._recordHookReady)
+    end
+
+    if AutoTeleConfig.AutoRestoreGUI and api.restoreMainToggles then
+        api.restoreMainToggles(AutoTeleConfig.MainToggles)
+    end
+
+    if AutoTeleConfig.Enabled then
+        local autoOK, autoMessage = AutoTeleController:SetEnabled(true)
+        if not autoOK then
+            AutoTeleConfig.Enabled = false
+            saveAutoTeleConfig()
+            if api.setAutoTeleUI then api.setAutoTeleUI(false, true) end
+            if api.setAutoTeleStatus then api.setAutoTeleStatus(autoMessage, false) end
+        else
+            if api.setAutoTeleStatus then api.setAutoTeleStatus(autoMessage, true) end
+        end
     end
 end)
 
