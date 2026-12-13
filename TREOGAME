@@ -5609,7 +5609,6 @@ do
             for _, name in ipairs(mapOptions) do found[name] = true end
             -- Add visible map-card labels from the live game UI when available.
             for _, node in ipairs(PlayerGui:GetDescendants()) do
-                if screen and node:IsDescendantOf(screen) then continue end
                 if node:IsA("TextLabel") or node:IsA("TextButton") then
                     if isVisibleGui(node) then
                         local text = trim(tostring(node.Text or ""))
