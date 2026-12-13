@@ -12023,64 +12023,7 @@ end
 -- ============================================================
 SaveManager:Init()
 MacroStore:Init()
-
--- Build GUI under protection. If a UI error occurs, show the exact error on-screen
--- instead of silently leaving the user with no menu.
-local guiBuildOK, guiBuildResult = xpcall(function()
-    return GUI:Build(callbacks)
-end, function(err)
-    local message = tostring(err)
-    if debug and type(debug.traceback) == "function" then
-        return debug.traceback(message, 2)
-    end
-    return message
-end)
-
-if not guiBuildOK or type(guiBuildResult) ~= "table" then
-    local buildError = tostring(guiBuildResult or "GUI:Build returned no API table")
-    warn("[ChenFuWei] GUI BUILD FAILED:\n" .. buildError)
-    pcall(function() GUI:Destroy() end)
-
-    -- Minimal diagnostic panel. It does not replace the real menu; it exposes the
-    -- startup error so the next repair can target the failing line precisely.
-    pcall(function()
-        local diagnosticGui = Instance.new("ScreenGui")
-        diagnosticGui.Name = "ChenFuWeiStartupError"
-        diagnosticGui.ResetOnSpawn = false
-        diagnosticGui.IgnoreGuiInset = true
-        diagnosticGui.DisplayOrder = 10000
-        diagnosticGui.Parent = PlayerGui
-
-        local panel = Instance.new("Frame")
-        panel.Name = "StartupErrorPanel"
-        panel.AnchorPoint = Vector2.new(0.5, 0.5)
-        panel.Position = UDim2.fromScale(0.5, 0.5)
-        panel.Size = UDim2.new(0.85, 0, 0, 260)
-        panel.BackgroundColor3 = Color3.fromRGB(28, 31, 40)
-        panel.BorderSizePixel = 0
-        panel.Parent = diagnosticGui
-
-        local corner = Instance.new("UICorner")
-        corner.CornerRadius = UDim.new(0, 10)
-        corner.Parent = panel
-
-        local label = Instance.new("TextLabel")
-        label.BackgroundTransparency = 1
-        label.Position = UDim2.new(0, 14, 0, 12)
-        label.Size = UDim2.new(1, -28, 1, -24)
-        label.Font = Enum.Font.Code
-        label.TextSize = 12
-        label.TextColor3 = Color3.fromRGB(255, 220, 170)
-        label.TextXAlignment = Enum.TextXAlignment.Left
-        label.TextYAlignment = Enum.TextYAlignment.Top
-        label.TextWrapped = true
-        label.Text = "CHENFUWEI MENU FAILED TO BUILD\n\nCopy this error and send it for repair:\n\n" .. string.sub(buildError, 1, 2200)
-        label.Parent = panel
-    end)
-
-    error("[ChenFuWei] GUI build failed; see the on-screen diagnostic panel.", 0)
-end
-api = guiBuildResult
+api = GUI:Build(callbacks)
 
 api.setMacroStatus("Đang khởi tạo Macro Engine...", true)
 api.setWebhookStatus(
@@ -12196,12 +12139,8 @@ if type(readfile) == "function" then
     if settingsReadOK and type(settingsRaw) == "string" and settingsRaw ~= "" then
         local settingsDecodeOK, savedSettings = pcall(function() return HttpService:JSONDecode(settingsRaw) end)
         if settingsDecodeOK and type(savedSettings) == "table" and api.applySettingsSnapshot then
-            local restoreCallOK, restoreOK, restoreMessage = pcall(api.applySettingsSnapshot, savedSettings)
-            if restoreCallOK and restoreOK then
-                api.setStatus(restoreMessage, Color3.fromRGB(47, 163, 100))
-            elseif not restoreCallOK then
-                warn("[ChenFuWei] Saved settings restore failed; menu remains available:", restoreOK)
-            end
+            local restoreOK, restoreMessage = api.applySettingsSnapshot(savedSettings)
+            if restoreOK then api.setStatus(restoreMessage, Color3.fromRGB(47, 163, 100)) end
         end
     end
 end
