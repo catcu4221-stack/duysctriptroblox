@@ -3294,6 +3294,7 @@ do
         -- controls remain available for clicks; the content area is reserved for scrolling.
         makeDraggable(logo, logo)
 
+        do -- FIX: boc khoi de GUI:Build khong vuot gioi han 200 local cua Luau
         local resizeCorners = {
             { name = "TopLeft", sx = -1, sy = -1, anchor = Vector2.new(0, 0), position = UDim2.new(0, 3, 0, 3), glyph = "◤" },
             { name = "TopRight", sx = 1, sy = -1, anchor = Vector2.new(1, 0), position = UDim2.new(1, -3, 0, 3), glyph = "◥" },
@@ -3354,6 +3355,7 @@ do
             end
         end)
         table.insert(self._connections, resizeEndConnection)
+        end -- FIX: het khoi resize
 
         local function collapseMenu()
             window.Visible = false
@@ -4442,6 +4444,7 @@ do
         end)
 
         -- JSON attachment exports: select an existing library item, then upload its JSON file.
+        do -- FIX: boc khoi de GUI:Build khong vuot gioi han 200 local cua Luau
         local selectedDiscordMacroKey = nil
         local selectedDiscordMapKey = nil
         local macroExportEntries, mapExportEntries = {}, {}
@@ -4612,6 +4615,7 @@ do
             mapDiscordStatus.Text = tostring(message or "")
             mapDiscordStatus.TextColor3 = ok and C.GREEN or C.RED
         end)
+        end -- FIX: het khoi Discord export
 
         -- TAB 5: HIỆU NĂNG
         local performancePanel = newInstance("Frame", {
@@ -5440,6 +5444,7 @@ do
         -- ============================================================
         -- TAB OBBY: CLASSIC BOOTH / MAP / DIFFICULTY AUTO TELE
         -- ============================================================
+        do -- FIX: boc khoi de GUI:Build khong vuot gioi han 200 local cua Luau
         local obbyTab = tabFrames[7]
         local obbyPanel = newInstance("Frame", {
             Position = UDim2.new(0, 12, 0, 12), Size = UDim2.new(1, -24, 0, 545),
@@ -5701,6 +5706,7 @@ do
                 end
             end
         end
+        end -- FIX: het khoi OBBY
 
         local function refreshAdaptivePanelLayout()
             if not window or not window.Parent then return end
