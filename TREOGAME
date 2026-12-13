@@ -33,7 +33,6 @@
 -- ============================================================
 local CONFIG = {
     SAVE_FILE = "duy_system_saves.json",
-    SETTINGS_FILE = "duy_user_settings.json",
     DESTINATION_MAX_HP = 250,
     ENEMY_SCAN_INTERVAL = 0.75,
     -- Scanner duoc chuyen sang event-driven, khong poll PlayerGui lien tuc.
@@ -3541,8 +3540,8 @@ do
         makeDraggable(sidebar, window)
 
         local tabNames = isMobileLayout
-            and { "MAIN", "TARGET", "MACRO", "WEBHOOK", "PERF", "INFO", "SETTING" }
-            or { "MAIN", "TARGET", "MACRO", "WEBHOOK", "PERF", "INFO", "SETTING" }
+            and { "MAIN", "TARGET", "MACRO", "WEBHOOK", "PERF", "INFO" }
+            or { "MAIN", "TARGET", "MACRO", "WEBHOOK", "PERF", "INFO" }
         local tabButtons = {}
         local tabFrames = {}
 
@@ -3558,7 +3557,7 @@ do
 
             -- MAIN va TARGET deu la ScrollingFrame: automation co the dai hon viewport,
             -- khong tran khoi cua so va khong de menu bi keo dai theo noi dung.
-            local scrollableTab = index == 1 or index == 2 or index == 4 or index == 7
+            local scrollableTab = index == 1 or index == 2 or index == 4
             local frameClass = scrollableTab and "ScrollingFrame" or "Frame"
             local frameProperties = {
                 Size = UDim2.new(1, 0, 1, 0),
@@ -3567,7 +3566,7 @@ do
                 Active = true,
             }
             if scrollableTab then
-                local canvasHeight = index == 1 and 600 or (index == 2 and 540 or 700)
+                local canvasHeight = index == 1 and 560 or (index == 2 and 540 or 700)
                 frameProperties.CanvasSize = UDim2.new(0, 0, 0, canvasHeight)
                 frameProperties.ScrollBarThickness = 4
                 frameProperties.ScrollBarImageColor3 = C.ACCENT
@@ -3607,7 +3606,7 @@ do
         local globalMain = tabFrames[1]
         local globalPanel = newInstance("Frame", {
             Position = UDim2.new(0, 12, 0, 12),
-            Size = UDim2.new(1, -24, 0, 550),
+            Size = UDim2.new(1, -24, 0, 510),
             BackgroundColor3 = C.PANEL,
             BorderSizePixel = 0,
         }, globalMain)
@@ -3645,7 +3644,7 @@ do
 
         local automationPanel = newInstance("Frame", {
             Position = UDim2.new(0.50, 0, 0, 72),
-            Size = UDim2.new(0.50, -12, 0, 400),
+            Size = UDim2.new(0.50, -12, 0, 360),
             BackgroundColor3 = C.INPUT,
             BorderSizePixel = 0,
         }, globalPanel)
@@ -3759,18 +3758,6 @@ do
             end
             if not ok then autoAbilitySetter(false, true) end
             setStatus(message, ok and C.GREEN or C.YELLOW)
-        end)
-
-        makeLabel(automationPanel, "MATCH GAP / DIFFICULTY WAIT (SECONDS)",
-            UDim2.new(0, 10, 0, 344), UDim2.new(1, -95, 0, 24), { TextSize = 8, Color = C.DIM, Wrapped = true })
-        local difficultyWaitBox = makeTextBox(automationPanel, "0",
-            UDim2.new(1, -76, 0, 342), UDim2.new(0, 66, 0, 27))
-        difficultyWaitBox.Text = "0"
-        difficultyWaitBox.FocusLost:Connect(function()
-            local value = tonumber(difficultyWaitBox.Text)
-            if not value then value = 0 end
-            value = math.clamp(value, 0, 300)
-            difficultyWaitBox.Text = tostring(value)
         end)
 
         makeLabel(globalPanel,
@@ -4243,9 +4230,8 @@ do
 
         local setSpeedUI = function() end
         local speedModeButton = makeButton(rightPanel, "SPEED MODE: NORMAL", UDim2.new(0, 10, 0, 36), UDim2.new(1, -20, 0, 30), { Background = C.BUTTON })
-        speedModeButton:SetAttribute("Mode", "NORMAL")
-        local setNoclipUI, getNoclipUI = makeToggle(rightPanel, "NOCLIP", UDim2.new(0, 10, 0, 75), callbacks.onNoclip)
-        local setFollowUI, getFollowUI = makeToggle(rightPanel, "AUTO FOLLOW", UDim2.new(0, 10, 0, 109), callbacks.onAutoFollow)
+        local setNoclipUI = makeToggle(rightPanel, "NOCLIP", UDim2.new(0, 10, 0, 75), callbacks.onNoclip)
+        local setFollowUI = makeToggle(rightPanel, "AUTO FOLLOW", UDim2.new(0, 10, 0, 109), callbacks.onAutoFollow)
         local setScannerUI = function() end
 
         local targetLabel = makeLabel(rightPanel, "Target: --  |  HP: --\nRoute progress: --",
@@ -4525,9 +4511,8 @@ do
         addCorner(performanceScroll, 6)
 
         local performanceSetters = {}
-        local performanceGetters = {}
         local performanceModeButtons = {}
-        local antiAfkSetter, antiAfkGetter
+        local antiAfkSetter
         makeLabel(performanceScroll, "CHỌN CHẾ ĐỘ THỦ CÔNG", UDim2.new(0, 10, 0, 6),
             UDim2.new(1, -20, 0, 18), { Font = Enum.Font.GothamBold, TextSize = 10, Color = C.TEXT })
         local performanceModes = {
@@ -4572,17 +4557,16 @@ do
         for index, row in ipairs(performanceRows) do
             local y = 133 + (index - 1) * 47
             local optionName = row[1]
-            local setToggle, getToggle = makeToggle(performanceScroll, row[2], UDim2.new(0, 10, 0, y), function(enabled)
+            local setToggle = makeToggle(performanceScroll, row[2], UDim2.new(0, 10, 0, y), function(enabled)
                 callbacks.onPerformanceChanged(optionName, enabled)
             end)
             performanceSetters[optionName] = setToggle
-            performanceGetters[optionName] = getToggle
             makeLabel(performanceScroll, row[3], UDim2.new(0, 10, 0, y + 27),
                 UDim2.new(1, -30, 0, 17), { TextSize = 8, Color = C.DIM })
         end
         -- Anti-AFK tach rieng khoi cac tuy chon do hoa.
         local antiAfkY = 133 + #performanceRows * 47
-        antiAfkSetter, antiAfkGetter = makeToggle(performanceScroll, "ANTI-AFK (CHỐNG TỰ NGẮT KHI IDLE)",
+        antiAfkSetter = makeToggle(performanceScroll, "ANTI-AFK (CHỐNG TỰ NGẮT KHI IDLE)",
             UDim2.new(0, 10, 0, antiAfkY), function(enabled)
                 local ok, message = callbacks.onAntiAFKChanged(enabled)
                 if not ok then
@@ -4826,12 +4810,9 @@ do
         end)
         speedModeButton.Activated:Connect(function()
             local mode = callbacks.onToggleSpeedMode()
-            speedModeButton:SetAttribute("Mode", mode)
             speedModeButton.Text = mode == "MATCH_ENEMY" and "SPEED MODE: THEO TỐC ĐỘ QUÁI" or "SPEED MODE: BÌNH THƯỜNG"
         end)
 
-
-        local notificationsSetter, notificationsGetter
 
         local function formatUIValue(value)
             if value == nil then return "null" end
@@ -4901,7 +4882,6 @@ do
             setFollowUI = setFollowUI,
             setScannerUI = setScannerUI,
             setSpeedModeUI = function(mode)
-                speedModeButton:SetAttribute("Mode", mode == "MATCH_ENEMY" and "MATCH_ENEMY" or "NORMAL")
                 if mode == "MATCH_ENEMY" then
                     speedModeButton.Text = uiLanguage == "VI" and "SPEED MODE: THEO TỐC ĐỘ QUÁI" or "SPEED MODE: MATCH ENEMY"
                 else
@@ -4947,76 +4927,10 @@ do
                 return {
                     AutoDifficulty = getAutoDifficulty and getAutoDifficulty() or false,
                     DifficultyLevel = selectedDifficultyLevel,
-                    DifficultyWaitSeconds = math.clamp(tonumber(difficultyWaitBox.Text) or 0, 0, 300),
                     AutoPlayAgain = getAutoPlayAgain and getAutoPlayAgain() or false,
                     AutoSkip = getAutoSkip and getAutoSkip() or false,
                     AutoAbility = getAutoAbility and getAutoAbility() or false,
                 }
-            end,
-            captureSettingsSnapshot = function()
-                local performance = {}
-                for name, getter in pairs(performanceGetters) do performance[name] = getter() == true end
-                return {
-                    AutoDifficulty = getAutoDifficulty and getAutoDifficulty() or false,
-                    DifficultyLevel = selectedDifficultyLevel,
-                    DifficultyWaitSeconds = math.clamp(tonumber(difficultyWaitBox.Text) or 0, 0, 300),
-                    AutoPlayAgain = getAutoPlayAgain and getAutoPlayAgain() or false,
-                    AutoSkip = getAutoSkip and getAutoSkip() or false,
-                    AutoAbility = getAutoAbility and getAutoAbility() or false,
-                    GameSpeed = activeGameSpeed,
-                    Noclip = getNoclipUI and getNoclipUI() or false,
-                    AutoFollow = getFollowUI and getFollowUI() or false,
-                    SpeedMode = speedModeButton:GetAttribute("Mode") or "NORMAL",
-                    BossHP = bossHPBox.Text,
-                    PerformanceMode = activePerformanceMode,
-                    Performance = performance,
-                    AntiAFK = antiAfkGetter and antiAfkGetter() or false,
-                    Notifications = notificationsGetter and notificationsGetter() or false,
-                }
-            end,
-            applySettingsSnapshot = function(settings)
-                if type(settings) ~= "table" then return false, "Settings JSON không hợp lệ." end
-                selectedDifficultyLevel = math.clamp(math.floor(tonumber(settings.DifficultyLevel) or 1), 1, 7)
-                difficultyButton.Text = difficultyNames[selectedDifficultyLevel] .. "   ▼"
-                difficultyWaitBox.Text = tostring(math.clamp(tonumber(settings.DifficultyWaitSeconds) or 0, 0, 300))
-                autoDifficultySetter(settings.AutoDifficulty == true, false)
-                autoPlayAgainSetter(settings.AutoPlayAgain == true, false)
-                autoSkipSetter(settings.AutoSkip == true, false)
-                autoAbilitySetter(settings.AutoAbility == true, false)
-                setNoclipUI(settings.Noclip == true, false)
-                setFollowUI(settings.AutoFollow == true and MapManager:IsReady(), false)
-                local desiredMode = settings.SpeedMode == "MATCH_ENEMY" and "MATCH_ENEMY" or "NORMAL"
-                if speedModeButton:GetAttribute("Mode") ~= desiredMode and callbacks.onToggleSpeedMode then
-                    local newMode = callbacks.onToggleSpeedMode()
-                    speedModeButton:SetAttribute("Mode", newMode)
-                    self._api.setSpeedModeUI(newMode)
-                end
-                local desiredGameSpeed = math.clamp(math.floor(tonumber(settings.GameSpeed) or 1), 1, 3)
-                if desiredGameSpeed ~= activeGameSpeed then applyGameSpeed(desiredGameSpeed) end
-                if type(settings.BossHP) == "string" then
-                    bossHPBox.Text = settings.BossHP
-                    if trim(settings.BossHP) ~= "" and callbacks.onSetBossHP then callbacks.onSetBossHP(settings.BossHP) end
-                end
-                if type(settings.Performance) == "table" then
-                    local preset = settings.PerformanceMode
-                    if preset and preset ~= "CUSTOM" and callbacks.onPerformancePreset then
-                        callbacks.onPerformancePreset(preset)
-                    else
-                        for name, setter in pairs(performanceSetters) do
-                            setter(settings.Performance[name] == true, false)
-                        end
-                    end
-                end
-                if antiAfkSetter then antiAfkSetter(settings.AntiAFK == true, false) end
-                if notificationsSetter then notificationsSetter(settings.Notifications ~= false, false) end
-                return true, "Đã khôi phục cấu hình đã lưu."
-            end,
-            saveSettingsSnapshot = function()
-                if type(writefile) ~= "function" then return false, "Executor không hỗ trợ writefile; không thể lưu lâu dài." end
-                local snapshot = self._api.captureSettingsSnapshot()
-                local ok, err = pcall(writefile, CONFIG.SETTINGS_FILE, HttpService:JSONEncode(snapshot))
-                if not ok then return false, "Không lưu được Settings: " .. tostring(err) end
-                return true, "Đã lưu toàn bộ cấu hình hiện tại."
             end,
             setMacroStatus = function(message, ok)
                 macroProgressStatus.Text = "STATUS: " .. localizeText(tostring(message), uiLanguage)
@@ -5243,7 +5157,7 @@ do
         }, settingPanel)
         addCorner(notificationsCard, 9)
         addStroke(notificationsCard, Color3.fromRGB(59, 78, 108), 1)
-        notificationsSetter, notificationsGetter = makeToggle(notificationsCard, "TOAST NOTIFICATIONS", UDim2.new(0, 10, 0, 4), function(enabled)
+        local notificationsSetter = makeToggle(notificationsCard, "TOAST NOTIFICATIONS", UDim2.new(0, 10, 0, 4), function(enabled)
             notificationsEnabled = enabled == true
             deviceProfile.Notifications = notificationsEnabled
             saveDeviceProfile()
@@ -5302,55 +5216,6 @@ do
         end)
         table.insert(self._connections, adaptiveLayoutConnection)
         task.defer(refreshAdaptivePanelLayout)
-
-        -- ============================================================
-        -- TAB SETTING: SAVE / RESTORE CURRENT CONFIGURATION
-        -- ============================================================
-        local savedSettingsTab = tabFrames[7]
-        local savedSettingsPanel = newInstance("Frame", {
-            Position = UDim2.new(0, 12, 0, 12),
-            Size = UDim2.new(1, -24, 0, 250),
-            BackgroundColor3 = C.PANEL,
-            BorderSizePixel = 0,
-        }, savedSettingsTab)
-        addCorner(savedSettingsPanel, 11)
-        addStroke(savedSettingsPanel, Color3.fromRGB(57, 78, 110), 1)
-        makeLabel(savedSettingsPanel, "SAVE CURRENT SETTINGS", UDim2.new(0, 14, 0, 12), UDim2.new(1, -28, 0, 22), {
-            Font = Enum.Font.GothamBold, TextSize = 12, Color = C.ACCENT,
-        })
-        makeLabel(savedSettingsPanel, "Lưu trạng thái bật/tắt và các giá trị đã chỉnh. Script sẽ tự nạp lại file này ở lần chạy tiếp theo.",
-            UDim2.new(0, 14, 0, 42), UDim2.new(1, -28, 0, 42), {
-                TextSize = 9, Color = C.DIM, Wrapped = true, YAlign = Enum.TextYAlignment.Top,
-            })
-        local saveCurrentSettingsButton = makeButton(savedSettingsPanel, "SAVE CURRENT SETTINGS",
-            UDim2.new(0, 14, 0, 98), UDim2.new(1, -28, 0, 34), { Background = C.GREEN_DARK, TextSize = 10 })
-        local restoreSettingsButton = makeButton(savedSettingsPanel, "RESTORE SAVED SETTINGS",
-            UDim2.new(0, 14, 0, 140), UDim2.new(1, -28, 0, 34), { Background = C.BUTTON, TextSize = 10 })
-        local savedSettingsStatus = makeLabel(savedSettingsPanel, "Settings: chưa lưu",
-            UDim2.new(0, 14, 0, 184), UDim2.new(1, -28, 0, 38), { TextSize = 9, Color = C.DIM, Wrapped = true })
-        saveCurrentSettingsButton.Activated:Connect(function()
-            local ok, message = self._api.saveSettingsSnapshot()
-            savedSettingsStatus.Text = "Settings: " .. tostring(message)
-            savedSettingsStatus.TextColor3 = ok and C.GREEN or C.YELLOW
-        end)
-        restoreSettingsButton.Activated:Connect(function()
-            if type(readfile) ~= "function" then
-                savedSettingsStatus.Text = "Settings: Executor không hỗ trợ readfile."
-                savedSettingsStatus.TextColor3 = C.YELLOW
-                return
-            end
-            local readOK, raw = pcall(readfile, CONFIG.SETTINGS_FILE)
-            local decodeOK, decoded = false, nil
-            if readOK and type(raw) == "string" then decodeOK, decoded = pcall(function() return HttpService:JSONDecode(raw) end) end
-            if not decodeOK or type(decoded) ~= "table" then
-                savedSettingsStatus.Text = "Settings: chưa có file lưu hợp lệ."
-                savedSettingsStatus.TextColor3 = C.YELLOW
-                return
-            end
-            local ok, message = self._api.applySettingsSnapshot(decoded)
-            savedSettingsStatus.Text = "Settings: " .. tostring(message)
-            savedSettingsStatus.TextColor3 = ok and C.GREEN or C.YELLOW
-        end)
 
         -- Lan dau chay tren moi bo luu tru cuc bo: hoi chon executor truoc khi thao tac.
         if not deviceProfile.Executor or deviceProfile.Executor == "Chưa chọn" or deviceProfile.Executor == "Not selected" then
@@ -11126,7 +10991,6 @@ local DIFFICULTY_IDS = {
 function MacroEngine:SetAutoDifficulty(enabled)
     self.AutoDifficultyEnabled = enabled == true
     self._difficultyAttempted = false
-    self._difficultyVisibleSince = nil
     if not self.AutoDifficultyEnabled then
         return true, "Đã tắt Auto Difficulty."
     end
@@ -11138,16 +11002,11 @@ function MacroEngine:_tryAutoDifficulty()
     local visible = isChooseLevelVisible()
     if not visible then
         self._difficultyAttempted = false
-        self._difficultyVisibleSince = nil
         return
     end
     if self._difficultyAttempted then return end
 
     local settings = api and api.getMainControlSettings and api.getMainControlSettings() or {}
-    if not self._difficultyVisibleSince then self._difficultyVisibleSince = os.clock() end
-    local waitSeconds = math.clamp(tonumber(settings.DifficultyWaitSeconds) or 0, 0, 300)
-    if os.clock() - self._difficultyVisibleSince < waitSeconds then return end
-
     local level = tonumber(settings.DifficultyLevel) or 1
     local difficultyId = (self._difficultyIds and self._difficultyIds[level]) or DIFFICULTY_IDS[level]
     if not difficultyId then
@@ -12023,64 +11882,7 @@ end
 -- ============================================================
 SaveManager:Init()
 MacroStore:Init()
-
--- Build GUI under protection. If a UI error occurs, show the exact error on-screen
--- instead of silently leaving the user with no menu.
-local guiBuildOK, guiBuildResult = xpcall(function()
-    return GUI:Build(callbacks)
-end, function(err)
-    local message = tostring(err)
-    if debug and type(debug.traceback) == "function" then
-        return debug.traceback(message, 2)
-    end
-    return message
-end)
-
-if not guiBuildOK or type(guiBuildResult) ~= "table" then
-    local buildError = tostring(guiBuildResult or "GUI:Build returned no API table")
-    warn("[ChenFuWei] GUI BUILD FAILED:\n" .. buildError)
-    pcall(function() GUI:Destroy() end)
-
-    -- Minimal diagnostic panel. It does not replace the real menu; it exposes the
-    -- startup error so the next repair can target the failing line precisely.
-    pcall(function()
-        local diagnosticGui = Instance.new("ScreenGui")
-        diagnosticGui.Name = "ChenFuWeiStartupError"
-        diagnosticGui.ResetOnSpawn = false
-        diagnosticGui.IgnoreGuiInset = true
-        diagnosticGui.DisplayOrder = 10000
-        diagnosticGui.Parent = PlayerGui
-
-        local panel = Instance.new("Frame")
-        panel.Name = "StartupErrorPanel"
-        panel.AnchorPoint = Vector2.new(0.5, 0.5)
-        panel.Position = UDim2.fromScale(0.5, 0.5)
-        panel.Size = UDim2.new(0.85, 0, 0, 260)
-        panel.BackgroundColor3 = Color3.fromRGB(28, 31, 40)
-        panel.BorderSizePixel = 0
-        panel.Parent = diagnosticGui
-
-        local corner = Instance.new("UICorner")
-        corner.CornerRadius = UDim.new(0, 10)
-        corner.Parent = panel
-
-        local label = Instance.new("TextLabel")
-        label.BackgroundTransparency = 1
-        label.Position = UDim2.new(0, 14, 0, 12)
-        label.Size = UDim2.new(1, -28, 1, -24)
-        label.Font = Enum.Font.Code
-        label.TextSize = 12
-        label.TextColor3 = Color3.fromRGB(255, 220, 170)
-        label.TextXAlignment = Enum.TextXAlignment.Left
-        label.TextYAlignment = Enum.TextYAlignment.Top
-        label.TextWrapped = true
-        label.Text = "CHENFUWEI MENU FAILED TO BUILD\n\nCopy this error and send it for repair:\n\n" .. string.sub(buildError, 1, 2200)
-        label.Parent = panel
-    end)
-
-    error("[ChenFuWei] GUI build failed; see the on-screen diagnostic panel.", 0)
-end
-api = guiBuildResult
+api = GUI:Build(callbacks)
 
 api.setMacroStatus("Đang khởi tạo Macro Engine...", true)
 api.setWebhookStatus(
@@ -12188,22 +11990,6 @@ if activeData then
     applyFileSettings(activeData)
 else
     api.setStatus("Chua co file. CREATE FILE truoc, sau do SET SPAWN / DEST va RECORD ROUTE.", Color3.fromRGB(225, 172, 66))
-end
-
--- Tu nap cau hinh giao dien va cac toggle tu lan chay truoc (doc rieng voi Map settings).
-if type(readfile) == "function" then
-    local settingsReadOK, settingsRaw = pcall(readfile, CONFIG.SETTINGS_FILE)
-    if settingsReadOK and type(settingsRaw) == "string" and settingsRaw ~= "" then
-        local settingsDecodeOK, savedSettings = pcall(function() return HttpService:JSONDecode(settingsRaw) end)
-        if settingsDecodeOK and type(savedSettings) == "table" and api.applySettingsSnapshot then
-            local restoreCallOK, restoreOK, restoreMessage = pcall(api.applySettingsSnapshot, savedSettings)
-            if restoreCallOK and restoreOK then
-                api.setStatus(restoreMessage, Color3.fromRGB(47, 163, 100))
-            elseif not restoreCallOK then
-                warn("[ChenFuWei] Saved settings restore failed; menu remains available:", restoreOK)
-            end
-        end
-    end
 end
 
 MatchScanner:Start(function(snapshot)
