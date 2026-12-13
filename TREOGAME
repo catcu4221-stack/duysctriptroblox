@@ -284,6 +284,10 @@ local AutoTeleConfig = {
     BoothNumber = 1,
     BoothPositions = {},
     LastHandledMatchKey = nil,
+    TargetMatches = 1,
+    CompletedMatches = 0,
+    ActiveMatchKey = nil,
+    PendingLobbyReset = false,
     MainToggles = {
         AutoDifficulty = false,
         AutoPlayAgain = false,
@@ -321,6 +325,10 @@ local function loadAutoTeleConfig()
     AutoTeleConfig.BoothNumber = math.clamp(math.floor(tonumber(decoded.BoothNumber) or 1), 1, 4)
     AutoTeleConfig.LastHandledMatchKey = type(decoded.LastHandledMatchKey) == "string"
         and decoded.LastHandledMatchKey or nil
+    AutoTeleConfig.TargetMatches = math.clamp(math.floor(tonumber(decoded.TargetMatches) or 1), 1, 100)
+    AutoTeleConfig.CompletedMatches = math.clamp(math.floor(tonumber(decoded.CompletedMatches) or 0), 0, 100000)
+    AutoTeleConfig.ActiveMatchKey = type(decoded.ActiveMatchKey) == "string" and decoded.ActiveMatchKey or nil
+    AutoTeleConfig.PendingLobbyReset = decoded.PendingLobbyReset == true
 
     if type(decoded.BoothPositions) == "table" then
         AutoTeleConfig.BoothPositions = {}
@@ -2587,18 +2595,6 @@ end
 -- ============================================================
 -- GUI HELPERS
 -- ============================================================
--- Shared GUI visibility helper. It is defined outside the GUI builder scope so
--- both GUI:Build() and the later Auto Difficulty / Auto Tele controllers use it.
-local function isVisibleGui(instance)
-    local node = instance
-    while node and node ~= PlayerGui do
-        if node:IsA("GuiObject") and not node.Visible then return false end
-        if node:IsA("ScreenGui") and not node.Enabled then return false end
-        node = node.Parent
-    end
-    return true
-end
-
 local GUI = {
     _screen = nil,
     _api = nil,
@@ -3294,7 +3290,6 @@ do
         -- controls remain available for clicks; the content area is reserved for scrolling.
         makeDraggable(logo, logo)
 
-        do -- FIX: boc khoi de GUI:Build khong vuot gioi han 200 local cua Luau
         local resizeCorners = {
             { name = "TopLeft", sx = -1, sy = -1, anchor = Vector2.new(0, 0), position = UDim2.new(0, 3, 0, 3), glyph = "◤" },
             { name = "TopRight", sx = 1, sy = -1, anchor = Vector2.new(1, 0), position = UDim2.new(1, -3, 0, 3), glyph = "◥" },
@@ -3355,7 +3350,6 @@ do
             end
         end)
         table.insert(self._connections, resizeEndConnection)
-        end -- FIX: het khoi resize
 
         local function collapseMenu()
             window.Visible = false
@@ -4444,7 +4438,6 @@ do
         end)
 
         -- JSON attachment exports: select an existing library item, then upload its JSON file.
-        do -- FIX: boc khoi de GUI:Build khong vuot gioi han 200 local cua Luau
         local selectedDiscordMacroKey = nil
         local selectedDiscordMapKey = nil
         local macroExportEntries, mapExportEntries = {}, {}
@@ -4615,7 +4608,6 @@ do
             mapDiscordStatus.Text = tostring(message or "")
             mapDiscordStatus.TextColor3 = ok and C.GREEN or C.RED
         end)
-        end -- FIX: het khoi Discord export
 
         -- TAB 5: HIỆU NĂNG
         local performancePanel = newInstance("Frame", {
@@ -5444,10 +5436,9 @@ do
         -- ============================================================
         -- TAB OBBY: CLASSIC BOOTH / MAP / DIFFICULTY AUTO TELE
         -- ============================================================
-        do -- FIX: boc khoi de GUI:Build khong vuot gioi han 200 local cua Luau
         local obbyTab = tabFrames[7]
         local obbyPanel = newInstance("Frame", {
-            Position = UDim2.new(0, 12, 0, 12), Size = UDim2.new(1, -24, 0, 545),
+            Position = UDim2.new(0, 12, 0, 12), Size = UDim2.new(1, -24, 0, 610),
             BackgroundColor3 = C.PANEL, BorderSizePixel = 0,
         }, obbyTab)
         addCorner(obbyPanel, 11)
@@ -5638,11 +5629,40 @@ do
         autoTeleSetter(AutoTeleConfig.Enabled, true)
         local autoTeleStatusLabel = makeLabel(obbyPanel, "STATUS: " .. (AutoTeleConfig.Enabled and "RESTORE PENDING" or "OFF"),
             UDim2.new(0, 14, 0, 515), UDim2.new(1, -28, 0, 18), { TextSize = 8, Color = C.DIM })
+        makeLabel(obbyPanel, "MATCHES BEFORE RETURN TO LOBBY", UDim2.new(0, 14, 0, 542),
+            UDim2.new(1, -28, 0, 16), { TextSize = 9, Color = C.DIM })
+        local targetMatchesBox = makeTextBox(obbyPanel, "1", UDim2.new(0, 14, 0, 562), UDim2.new(0, 90, 0, 27))
+        targetMatchesBox.Text = tostring(AutoTeleConfig.TargetMatches or 1)
+        local completedMatchesLabel = makeLabel(obbyPanel,
+            string.format("COMPLETED: %d / %d", AutoTeleConfig.CompletedMatches or 0, AutoTeleConfig.TargetMatches or 1),
+            UDim2.new(0, 116, 0, 566), UDim2.new(1, -130, 0, 18), { TextSize = 9, Color = C.ACCENT })
+        targetMatchesBox.FocusLost:Connect(function()
+            local value = tonumber(targetMatchesBox.Text)
+            if not value then
+                targetMatchesBox.Text = tostring(AutoTeleConfig.TargetMatches or 1)
+                return
+            end
+            AutoTeleConfig.TargetMatches = math.clamp(math.floor(value), 1, 100)
+            targetMatchesBox.Text = tostring(AutoTeleConfig.TargetMatches)
+            if completedMatchesLabel and completedMatchesLabel.Parent then
+                completedMatchesLabel.Text = string.format("COMPLETED: %d / %d",
+                    AutoTeleConfig.CompletedMatches or 0, AutoTeleConfig.TargetMatches)
+            end
+            saveAutoTeleConfig()
+        end)
 
         self._api.setAutoTeleStatus = function(message, ok)
             if autoTeleStatusLabel and autoTeleStatusLabel.Parent then
                 autoTeleStatusLabel.Text = "STATUS: " .. tostring(message or "")
                 autoTeleStatusLabel.TextColor3 = ok == false and C.RED or (ok == true and C.GREEN or C.DIM)
+            end
+        end
+        self._api.setMatchCounterUI = function(completed, target)
+            if completedMatchesLabel and completedMatchesLabel.Parent then
+                completedMatchesLabel.Text = string.format("COMPLETED: %d / %d", tonumber(completed) or 0, tonumber(target) or 1)
+            end
+            if targetMatchesBox and targetMatchesBox.Parent then
+                targetMatchesBox.Text = tostring(tonumber(target) or 1)
             end
         end
         self._api.refreshBoothPositionStatus = refreshBoothPositionStatus
@@ -5706,7 +5726,6 @@ do
                 end
             end
         end
-        end -- FIX: het khoi OBBY
 
         local function refreshAdaptivePanelLayout()
             if not window or not window.Parent then return end
@@ -11329,6 +11348,12 @@ function MacroEngine:_onNewMatchStarted(ctx)
 end
 
 function MacroEngine:_queueAutoRestart(ctx, allowBaseZero)
+    if AutoTeleConfig and AutoTeleConfig.Enabled then
+        local target = math.max(1, tonumber(AutoTeleConfig.TargetMatches) or 1)
+        local completed = tonumber(AutoTeleConfig.CompletedMatches) or 0
+        if completed >= target or AutoTeleConfig.PendingLobbyReset
+            or AutoTeleConfig.AutoTeleRestartAuthorized ~= true then return end
+    end
     if not self.AutoPlayAgainEnabled or not ctx or self._restartRequested[ctx] then return end
     local endTime = tonumber(ctx:GetAttribute("GameEndTime")) or 0
     local baseHP = tonumber(ctx:GetAttribute("BaseHP_1"))
@@ -11497,6 +11522,16 @@ function MacroEngine:SetAutoPlayAgain(enabled)
         end
     end
     return true, "Auto Play Again đã bật để yêu cầu trận mới. Macro Repeat tự quản lý việc chạy lại khi phát hiện trận mới."
+end
+
+local function isVisibleGui(instance)
+    local node = instance
+    while node and node ~= PlayerGui do
+        if node:IsA("GuiObject") and not node.Visible then return false end
+        if node:IsA("ScreenGui") and not node.Enabled then return false end
+        node = node.Parent
+    end
+    return true
 end
 
 local function isChooseLevelVisible()
@@ -11856,9 +11891,8 @@ function AutoTeleController:_run(token)
     self.Running = true
     local lastMoveAt = 0
     local lastMapAttemptAt = 0
-    local lastReturnAttemptAt = 0
     local mapSubmitted = false
-    -- API GTD chi duoc dung neu game/executor da nap san; khong tai va chay Lua ben thu ba.
+    local observedMatchThisRun = false
     local gtd = getGTDAPI() or {}
 
     while self.Enabled and token == self._runToken and not destroyed do
@@ -11867,36 +11901,104 @@ function AutoTeleController:_run(token)
         local startStamp = tonumber(context and context:GetAttribute("GameStartTime")) or 0
         local endStamp = tonumber(context and context:GetAttribute("GameEndTime")) or 0
         local baseHP = tonumber(context and context:GetAttribute("BaseHP_1"))
-        local ended = context and startStamp > 0 and (endStamp > 0 or (baseHP ~= nil and baseHP <= 0))
-        local scanSnapshot = MatchScanner and MatchScanner.GetSnapshot and MatchScanner:GetSnapshot() or nil
-        local scannerEnded = scanSnapshot and (scanSnapshot.VictoryVisible == true or scanSnapshot.DefeatVisible == true)
-        if not ended and not activeContext and scannerEnded then ended = true end
         local matchKey
         if context and startStamp > 0 then
             matchKey = tostring(game.JobId) .. ":" .. tostring(context.Name) .. ":" .. tostring(startStamp)
-        elseif scannerEnded then
-            matchKey = tostring(game.JobId) .. ":scanner:" .. tostring(scanSnapshot.MatchNumber or "?")
-                .. ":" .. tostring(scanSnapshot.Result or "terminal")
         end
-        local insideBooth = isInsideClassicBooth()
 
+        local scanSnapshot = MatchScanner and MatchScanner.GetSnapshot and MatchScanner:GetSnapshot() or nil
+        local scannerEnded = scanSnapshot and (scanSnapshot.VictoryVisible == true or scanSnapshot.DefeatVisible == true)
+        local insideBooth = isInsideClassicBooth()
         local lobby = insideBooth or isLobbyUiVisible()
         if type(gtd.IsLobby) == "function" then
             local lobbyOK, lobbyValue = pcall(gtd.IsLobby)
             lobby = lobby or (lobbyOK and lobbyValue == true)
         end
 
-        -- MatchKey duoc luu truoc teleport de khong quay ve Lobby lap vo han
-        -- neu Context cu van con trong Workspace sau khi script duoc nap lai.
-        if activeContext then
-            mapSubmitted = false
-            self:_setStatus("Dang trong tran. Cho GameEndTime / WIN / LOSS...", true)
-        elseif ended and matchKey ~= AutoTeleConfig.LastHandledMatchKey then
-            self._lastEndedContext = context
-            if os.clock() - lastReturnAttemptAt >= 5 then
-                lastReturnAttemptAt = os.clock()
-                if self:_queueReturnToLobby(matchKey) then break end
+        -- Confirm Lobby first. A stale GameEndTime from an earlier context must never trigger teleport.
+        if lobby then
+            if AutoTeleConfig.PendingLobbyReset then
+                AutoTeleConfig.CompletedMatches = 0
+                AutoTeleConfig.ActiveMatchKey = nil
+                AutoTeleConfig.PendingLobbyReset = false
+                saveAutoTeleConfig()
+                if api and api.setMatchCounterUI then api.setMatchCounterUI(0, AutoTeleConfig.TargetMatches) end
             end
+            observedMatchThisRun = false
+        end
+
+        -- A live match is only armed after a positive start timestamp with no end timestamp.
+        if context and startStamp > 0 and endStamp <= 0 and (not baseHP or baseHP > 0) then
+            observedMatchThisRun = true
+            if matchKey and AutoTeleConfig.ActiveMatchKey ~= matchKey then
+                AutoTeleConfig.ActiveMatchKey = matchKey
+                saveAutoTeleConfig()
+            end
+            mapSubmitted = false
+            self:_setStatus("Da xac nhan tran dang dien ra. Cho ket thuc...", true)
+
+        elseif not lobby and context and startStamp > 0 and endStamp > 0 then
+            -- Accept an end only if this exact match was previously observed live,
+            -- including a persisted ActiveMatchKey when the script reloaded mid-match.
+            local wasArmed = observedMatchThisRun or (matchKey ~= nil and AutoTeleConfig.ActiveMatchKey == matchKey)
+            if wasArmed and matchKey and AutoTeleConfig.LastHandledMatchKey ~= matchKey then
+                AutoTeleConfig.LastHandledMatchKey = matchKey
+                AutoTeleConfig.ActiveMatchKey = nil
+                AutoTeleConfig.CompletedMatches = (tonumber(AutoTeleConfig.CompletedMatches) or 0) + 1
+                local target = math.max(1, tonumber(AutoTeleConfig.TargetMatches) or 1)
+                if api and api.setMatchCounterUI then api.setMatchCounterUI(AutoTeleConfig.CompletedMatches, target) end
+                saveAutoTeleConfig()
+                observedMatchThisRun = false
+                self._lastEndedContext = context
+
+                if AutoTeleConfig.CompletedMatches >= target then
+                    AutoTeleConfig.PendingLobbyReset = true
+                    saveAutoTeleConfig()
+                    self:_setStatus(string.format("Da hoan thanh %d/%d tran. Dang ve Lobby...", AutoTeleConfig.CompletedMatches, target), true)
+                    if self:_queueReturnToLobby(matchKey) then break end
+                    AutoTeleConfig.PendingLobbyReset = false
+                    saveAutoTeleConfig()
+                else
+                    self:_setStatus(string.format("Da hoan thanh %d/%d tran. Dang cho tran tiep theo.",
+                        AutoTeleConfig.CompletedMatches, target), true)
+                    if MacroEngine.AutoPlayAgainEnabled then
+                        AutoTeleConfig.AutoTeleRestartAuthorized = true
+                        MacroEngine:_queueAutoRestart(context)
+                        AutoTeleConfig.AutoTeleRestartAuthorized = false
+                    end
+                end
+            else
+                self:_setStatus("Bo qua GameEndTime cu/chua xac nhan tran bat dau.", nil)
+            end
+
+        elseif not lobby and scannerEnded then
+            -- WIN/LOSS UI is a valid secondary signal only when a live match was armed.
+            local persistedKey = AutoTeleConfig.ActiveMatchKey
+            if (observedMatchThisRun or persistedKey ~= nil) and persistedKey and AutoTeleConfig.LastHandledMatchKey ~= persistedKey then
+                AutoTeleConfig.LastHandledMatchKey = persistedKey
+                AutoTeleConfig.ActiveMatchKey = nil
+                AutoTeleConfig.CompletedMatches = (tonumber(AutoTeleConfig.CompletedMatches) or 0) + 1
+                local target = math.max(1, tonumber(AutoTeleConfig.TargetMatches) or 1)
+                if api and api.setMatchCounterUI then api.setMatchCounterUI(AutoTeleConfig.CompletedMatches, target) end
+                saveAutoTeleConfig()
+                observedMatchThisRun = false
+                if AutoTeleConfig.CompletedMatches >= target then
+                    AutoTeleConfig.PendingLobbyReset = true
+                    saveAutoTeleConfig()
+                    if self:_queueReturnToLobby(persistedKey) then break end
+                    AutoTeleConfig.PendingLobbyReset = false
+                    saveAutoTeleConfig()
+                else
+                    self:_setStatus(string.format("Da hoan thanh %d/%d tran. Dang cho tran tiep theo.",
+                        AutoTeleConfig.CompletedMatches, target), true)
+                    if MacroEngine.AutoPlayAgainEnabled and context then
+                        AutoTeleConfig.AutoTeleRestartAuthorized = true
+                        MacroEngine:_queueAutoRestart(context)
+                        AutoTeleConfig.AutoTeleRestartAuthorized = false
+                    end
+                end
+            end
+
         elseif lobby then
             if insideBooth then
                 local observedCapacity = readVisibleRoomCapacity()
@@ -11963,12 +12065,8 @@ function AutoTeleController:SetEnabled(enabled)
         return false, "Auto Tele can writefile de luu vi tri/setting qua teleport: " .. tostring(configMessage)
     end
 
-    -- Auto Tele thay the RestartGame de tranh hai he thong cung yeu cau tran moi.
-    if MacroEngine.AutoPlayAgainEnabled then
-        MacroEngine:SetAutoPlayAgain(false)
-        if api and api.setMainToggleUI then api.setMainToggleUI("AutoPlayAgain", false, true) end
-        saveMainToggle("AutoPlayAgain", false)
-    end
+    -- Auto Play Again duoc giu nguyen neu nguoi dung da bat; _queueAutoRestart
+    -- se tu chan ngay khi dat TargetMatches de tranh xung dot voi Auto Return Lobby.
 
     if self.Enabled and self.Running then
         return true, "Auto Tele da dang chay."
