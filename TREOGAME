@@ -3237,6 +3237,8 @@ do
             ResetOnSpawn = false,
             ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
             IgnoreGuiInset = true,
+            Enabled = true,
+            DisplayOrder = 10000,
         }, PlayerGui)
         self._screen = screen
 
@@ -5687,8 +5689,11 @@ do
                 selectedDifficultyId = item.Id
                 difficultyDropdownButton.Text = item.Name .. "   ▼"
                 difficultyOptionsList.Visible = false
-                selectedDifficultyLevel = item.Level
-                difficultyButton.Text = difficultyNames[item.Level] .. "   ▼"
+                -- This OBBY panel is a separate lexical scope from the main
+                -- Automation tab. Persist only the shared config here; never
+                -- reference difficultyButton/difficultyNames from that other tab.
+                AutoTeleConfig.DifficultyLevel = item.Level
+                AutoTeleConfig.MainToggles.DifficultyLevel = item.Level
                 saveAutoTeleSelection()
                 setStatus("Da chon API difficulty: " .. item.Id, C.GREEN)
             end)
@@ -5987,11 +5992,19 @@ do
     end
 
     function GUI:Open()
-        if self._screen and self._screen.Parent then
-            self._screen.Enabled = true
+        local screen = self._screen
+        if not screen then return false, "ScreenGui chua duoc tao; GUI:Build co the da gap loi." end
+        if not screen.Parent then
+            pcall(function() screen.Parent = PlayerGui end)
+        end
+        if screen.Parent then
+            screen.DisplayOrder = 10000
+            screen.Enabled = true
             if self._window and self._window.Parent then self._window.Visible = true end
             if self._logo and self._logo.Parent then self._logo.Visible = false end
+            return true
         end
+        return false, "Khong the gan ScreenGui vao PlayerGui."
     end
 
     function GUI:Destroy()
@@ -13884,13 +13897,49 @@ end
 -- ============================================================
 -- STARTUP / RESTORE
 -- ============================================================
-SaveManager:Init()
-MacroStore:Init()
-api = GUI:Build(callbacks)
-api.open = function() GUI:Open() end
+-- Storage initialization is non-visual and must never block the main menu.
+-- Keep the UI available even when an executor file API or an old JSON file fails.
+local saveManagerInitOK, saveManagerInitError = pcall(function() SaveManager:Init() end)
+if not saveManagerInitOK then
+    warn("[DUY Startup] SaveManager:Init failed; GUI will continue: " .. tostring(saveManagerInitError))
+end
+local macroStoreInitOK, macroStoreInitError = pcall(function() MacroStore:Init() end)
+if not macroStoreInitOK then
+    warn("[DUY Startup] MacroStore:Init failed; GUI will continue: " .. tostring(macroStoreInitError))
+end
+
+local guiBuildOK, guiBuildResult = pcall(function() return GUI:Build(callbacks) end)
+if not guiBuildOK or type(guiBuildResult) ~= "table" then
+    local buildError = guiBuildOK and "GUI:Build returned no API table" or tostring(guiBuildResult)
+    warn("[DUY Startup] GUI:Build failed: " .. buildError)
+    -- Show a small diagnostic surface instead of failing silently with no menu.
+    local diagnosticGui = Instance.new("ScreenGui")
+    diagnosticGui.Name = "ChenFuWeiStartupError"
+    diagnosticGui.ResetOnSpawn = false
+    diagnosticGui.DisplayOrder = 10001
+    diagnosticGui.Parent = PlayerGui
+    local panel = Instance.new("TextLabel")
+    panel.Name = "StartupError"
+    panel.Size = UDim2.new(0, 420, 0, 110)
+    panel.Position = UDim2.new(0.5, -210, 0.5, -55)
+    panel.BackgroundColor3 = Color3.fromRGB(35, 20, 25)
+    panel.TextColor3 = Color3.fromRGB(255, 225, 225)
+    panel.TextWrapped = true
+    panel.TextSize = 14
+    panel.Font = Enum.Font.GothamSemibold
+    panel.Text = "DUY SYSTEM GUI BUILD ERROR\n" .. buildError .. "\nChup anh loi nay va gui de sua tiep."
+    panel.Parent = diagnosticGui
+    api = setmetatable({}, { __index = function() return function() end end })
+else
+    api = guiBuildResult
+end
+api.open = function() return GUI:Open() end
 -- Build creates one visible ScreenGui. Auto Reopen is a visibility-only action and
 -- runs immediately; never defer a second Open() that could override a manual minimize.
-if AutoTeleConfig.AutoRestoreGUI and api.open then api.open() end
+if AutoTeleConfig.AutoRestoreGUI and api.open then
+    local opened, openError = api.open()
+    if opened == false then warn("[DUY Startup] Auto Reopen visibility failed: " .. tostring(openError)) end
+end
 
 api.setMacroStatus("Đang khởi tạo Macro Engine...", true)
 api.setWebhookStatus(
