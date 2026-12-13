@@ -5344,7 +5344,7 @@ do
         makeLabel(settingPanel, "TELEPORT / GUI RESTORE", UDim2.new(0, 14, 0, 270),
             UDim2.new(1, -28, 0, 18), { Font = Enum.Font.GothamBold, TextSize = 10, Color = C.ACCENT })
         local autoRestoreGUISetter, getAutoRestoreGUI
-        autoRestoreGUISetter, getAutoRestoreGUI = makeToggle(settingPanel, "AUTO REOPEN GUI AFTER TELEPORT",
+        autoRestoreGUISetter, getAutoRestoreGUI = makeToggle(settingPanel, "AUTO REOPEN GUI AFTER AUTO RETURN",
             UDim2.new(0, 14, 0, 292), function(enabled)
                 if callbacks and callbacks.onAutoRestoreGUIChanged then
                     local ok, message = callbacks.onAutoRestoreGUIChanged(enabled)
@@ -11823,22 +11823,58 @@ function AutoTeleController:QueueMainScriptReload()
     if not AutoTeleConfig.AutoRestoreGUI then
         return false, "Auto Reopen GUI dang tat trong Setting."
     end
+    if self._reloadQueued then
+        return true, "Loader da duoc xep lich cho chuyen server nay."
+    end
+
     local url = trim(AutoTeleConfig.LoaderURL)
     if url == "" or not url:match("^https://") then
-        return false, "Hay nhap va SAVE RAW LOADER URL trong Setting truoc khi teleport."
+        return false, "Chua co Raw Loader URL hop le. Hay dan link Loader raw va bam SAVE LOADER URL."
     end
+    if url:find("your%-name/your%-repo") then
+        return false, "Loader URL van la link mau; hay thay bang Raw URL cua script chinh."
+    end
+
     local queueFunction = getQueueOnTeleportFunction()
     if type(queueFunction) ~= "function" then
-        return false, "Executor khong co queue_on_teleport; khong the tu mo lai script sau teleport."
+        return false, "Executor khong ho tro queue_on_teleport; Auto Reopen khong the tu chay lai sau teleport."
     end
-    local queuedSource = string.format(
-        'task.wait(3); local ok, err = pcall(function() loadstring(game:HttpGet(%q))() end); if not ok then warn("DUY Auto Reopen: " .. tostring(err)) end',
-        url
-    )
+
+    -- Wait for the destination client to finish loading, retry only the download,
+    -- then compile and execute exactly once to avoid duplicate GUI/runtime instances.
+    local queuedSource = string.format([[
+task.spawn(function()
+    local startedAt = os.clock()
+    while not game:IsLoaded() and os.clock() - startedAt < 25 do task.wait(0.25) end
+    task.wait(2)
+    local source, lastError
+    for attempt = 1, 6 do
+        local ok, result = pcall(function() return game:HttpGet(%q) end)
+        if ok and type(result) == "string" and #result > 100 then
+            source = result
+            break
+        end
+        lastError = result
+        task.wait(2)
+    end
+    if not source then
+        warn("DUY Auto Reopen: tai Loader that bai: " .. tostring(lastError))
+        return
+    end
+    local compileOK, loaderOrError = pcall(loadstring, source)
+    if not compileOK or type(loaderOrError) ~= "function" then
+        warn("DUY Auto Reopen: compile Loader that bai: " .. tostring(loaderOrError))
+        return
+    end
+    local runOK, runError = pcall(loaderOrError)
+    if not runOK then warn("DUY Auto Reopen: chay Loader that bai: " .. tostring(runError)) end
+end)
+]], url)
+
     local ok, err = pcall(queueFunction, queuedSource)
-    if not ok then return false, "Khong queue duoc loader: " .. tostring(err) end
+    if not ok then return false, "Khong queue duoc Loader: " .. tostring(err) end
     self._reloadQueued = true
-    return true, "Da xep lich tu nap lai menu sau teleport."
+    return true, "Da xep lich mo lai menu; Loader se duoc tai lai sau khi client dich chuyen xong."
 end
 
 local function getVisibleButtonText(button)
@@ -13088,16 +13124,36 @@ callbacks.onAutoTeleChanged = function(enabled)
 end
 
 callbacks.onAutoRestoreGUIChanged = function(enabled)
-    AutoTeleConfig.AutoRestoreGUI = enabled == true
+    enabled = enabled == true
+    if enabled then
+        local url = trim(AutoTeleConfig.LoaderURL)
+        if url == "" or not url:match("^https://") or url:find("your%-name/your%-repo") then
+            return false, "Hay dan Raw Loader URL that vao o Loader URL va bam SAVE LOADER URL truoc khi bat Auto Reopen."
+        end
+        if type(getQueueOnTeleportFunction()) ~= "function" then
+            return false, "Executor hien tai khong co queue_on_teleport; khong the bat Auto Reopen."
+        end
+    end
+    local previous = AutoTeleConfig.AutoRestoreGUI
+    AutoTeleConfig.AutoRestoreGUI = enabled
     local ok, message = saveAutoTeleConfig()
-    return ok, ok and (enabled and "Auto Reopen GUI da bat; chi queue script khi co teleport hop le."
-        or "Auto Reopen GUI da tat.") or message
+    if not ok then
+        AutoTeleConfig.AutoRestoreGUI = previous
+        return false, message
+    end
+    return true, enabled
+        and "Auto Reopen da bat. Se chi tu nap lai menu sau teleport do script nay gui; khong bat duoc teleport thu cong ben ngoai."
+        or "Auto Reopen GUI da tat."
 end
 
 callbacks.onAutoRestoreSettingsChanged = function(enabled)
+    local previous = AutoTeleConfig.AutoRestoreSettings
     AutoTeleConfig.AutoRestoreSettings = enabled == true
     local ok, message = saveAutoTeleConfig()
-    if not ok then return false, message end
+    if not ok then
+        AutoTeleConfig.AutoRestoreSettings = previous
+        return false, message
+    end
     if enabled and api and api.restoreMainToggles then
         api.restoreMainToggles(AutoTeleConfig.MainToggles)
         if AutoTeleConfig.Enabled and not AutoTeleController.Enabled then
@@ -13129,8 +13185,11 @@ callbacks.onSaveLoaderURL = function(url)
     if url ~= "" and not url:match("^https://") then
         return false, "Loader URL phai bat dau bang https://."
     end
+    local previous = AutoTeleConfig.LoaderURL
     AutoTeleConfig.LoaderURL = url
-    return saveAutoTeleConfig()
+    local ok, message = saveAutoTeleConfig()
+    if not ok then AutoTeleConfig.LoaderURL = previous end
+    return ok, message
 end
 
 callbacks.onAutoAbilityChanged = function(enabled)
