@@ -78,6 +78,96 @@ local destroyed = false
 
 local PlayerGui = LP:WaitForChild("PlayerGui")
 
+-- EARLY BOOT DIAGNOSTIC: hien ngay truoc khi khoi tao cac he thong lon.
+-- Neu script dung truoc GUI:Build, bang nay giu lai loi Console de de chan doan.
+local BootDiagnostic = { Screen = nil, Detail = nil, Connection = nil }
+pcall(function()
+    local oldBoot = PlayerGui:FindFirstChild("ChenFuWei_BootDiagnostic")
+    if oldBoot then oldBoot:Destroy() end
+    local screen = Instance.new("ScreenGui")
+    screen.Name = "ChenFuWei_BootDiagnostic"
+    screen.ResetOnSpawn = false
+    screen.IgnoreGuiInset = true
+    screen.DisplayOrder = 2000000
+    screen.ZIndexBehavior = Enum.ZIndexBehavior.Global
+    screen.Enabled = true
+    screen.Parent = PlayerGui
+
+    local panel = Instance.new("Frame")
+    panel.Name = "Panel"
+    panel.AnchorPoint = Vector2.new(0.5, 0)
+    panel.Position = UDim2.new(0.5, 0, 0, 18)
+    panel.Size = UDim2.new(0.88, 0, 0, 86)
+    panel.BackgroundColor3 = Color3.fromRGB(25, 30, 42)
+    panel.BorderSizePixel = 0
+    panel.Parent = screen
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 9)
+    corner.Parent = panel
+
+    local title = Instance.new("TextLabel")
+    title.BackgroundTransparency = 1
+    title.Position = UDim2.new(0, 12, 0, 7)
+    title.Size = UDim2.new(1, -24, 0, 22)
+    title.Font = Enum.Font.GothamBold
+    title.TextSize = 13
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.TextColor3 = Color3.fromRGB(100, 220, 150)
+    title.Text = "DUY SYSTEM: DANG KHOI DONG"
+    title.Parent = panel
+
+    local detail = Instance.new("TextLabel")
+    detail.BackgroundTransparency = 1
+    detail.Position = UDim2.new(0, 12, 0, 31)
+    detail.Size = UDim2.new(1, -24, 1, -37)
+    detail.Font = Enum.Font.Code
+    detail.TextSize = 11
+    detail.TextWrapped = true
+    detail.TextXAlignment = Enum.TextXAlignment.Left
+    detail.TextYAlignment = Enum.TextYAlignment.Top
+    detail.TextColor3 = Color3.fromRGB(235, 238, 245)
+    detail.Text = "Da vao script. Dang nap PlayerGui va cac module..."
+    detail.Parent = panel
+
+    BootDiagnostic.Screen = screen
+    BootDiagnostic.Detail = detail
+
+    local LogService = game:GetService("LogService")
+    BootDiagnostic.Connection = LogService.MessageOut:Connect(function(message, messageType)
+        if messageType == Enum.MessageType.MessageError and BootDiagnostic.Screen and BootDiagnostic.Screen.Parent then
+            detail.Text = "SCRIPT ERROR:\n" .. tostring(message):sub(1, 900)
+            title.Text = "DUY SYSTEM: PHAT HIEN LOI KHOI DONG"
+            title.TextColor3 = Color3.fromRGB(255, 110, 110)
+            panel.BackgroundColor3 = Color3.fromRGB(55, 24, 30)
+        end
+    end)
+end)
+
+local function setBootDiagnostic(message, isError)
+    pcall(function()
+        if BootDiagnostic.Detail and BootDiagnostic.Detail.Parent then
+            BootDiagnostic.Detail.Text = tostring(message)
+            if isError then
+                local panel = BootDiagnostic.Detail.Parent
+                panel.BackgroundColor3 = Color3.fromRGB(55, 24, 30)
+                local title = panel:FindFirstChildOfClass("TextLabel")
+                if title then
+                    title.Text = "DUY SYSTEM: LOI KHOI DONG"
+                    title.TextColor3 = Color3.fromRGB(255, 110, 110)
+                end
+            end
+        end
+    end)
+end
+
+local function clearBootDiagnostic()
+    pcall(function()
+        if BootDiagnostic.Connection then BootDiagnostic.Connection:Disconnect() end
+        if BootDiagnostic.Screen then BootDiagnostic.Screen:Destroy() end
+    end)
+end
+setBootDiagnostic("Da tao bang theo doi. Dang nap cac chuc nang...", false)
+
 -- Discord webhook client-only. URL duoc luu trong file rieng tren may cua ban
 -- de tu nap lai sau khi chay lai script; khong luu vao file Map/Macro.
 -- LUU Y: file nay chua webhook URL dang plain text, chi su dung tren may tin cay.
@@ -13048,8 +13138,10 @@ end
 -- ============================================================
 -- STARTUP / RESTORE
 -- ============================================================
+setBootDiagnostic("Cac module da nap. Dang khoi tao SaveManager/MacroStore...", false)
 SaveManager:Init()
 MacroStore:Init()
+setBootDiagnostic("Dang dung GUI chinh...", false)
 
 -- Build GUI trong protected call: neu mot control/UI component loi khi khoi tao,
 -- hien bang chan doan thay vi de script dung im va khong co menu.
@@ -13066,8 +13158,10 @@ end)
 
 if guiBuildOK and type(guiBuildResult) == "table" then
     api = guiBuildResult
+    clearBootDiagnostic()
 else
     local guiError = tostring(guiBuildResult or "GUI:Build khong tra ve API hop le.")
+    setBootDiagnostic(guiError, true)
     warn("[ChenFuWei] GUI BUILD FAILED: " .. guiError)
     pcall(function()
         if GUI._screen then GUI._screen:Destroy(); GUI._screen = nil end
