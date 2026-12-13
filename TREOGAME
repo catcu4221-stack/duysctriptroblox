@@ -305,6 +305,7 @@ local AutoTeleConfig = {
     ReturnAttemptedMatchKey = nil,
     LoaderURL = "",
     SelectedMap = "Volcanic Vengeance",
+    SelectedMode = "Elf Mode",
     DifficultyId = "dif_normal",
     DifficultyLevel = 2,
     BoothNumber = 1,
@@ -358,6 +359,8 @@ local function loadAutoTeleConfig()
     AutoTeleConfig.ReturnAttemptedMatchKey = type(decoded.ReturnAttemptedMatchKey) == "string" and decoded.ReturnAttemptedMatchKey or nil
     AutoTeleConfig.LoaderURL = type(decoded.LoaderURL) == "string" and decoded.LoaderURL or ""
     AutoTeleConfig.SelectedMap = type(decoded.SelectedMap) == "string" and decoded.SelectedMap or AutoTeleConfig.SelectedMap
+    AutoTeleConfig.SelectedMode = (decoded.SelectedMode == "Classic" or decoded.SelectedMode == "Elf Mode")
+        and decoded.SelectedMode or AutoTeleConfig.SelectedMode
     AutoTeleConfig.DifficultyId = type(decoded.DifficultyId) == "string" and decoded.DifficultyId or AutoTeleConfig.DifficultyId
     AutoTeleConfig.DifficultyLevel = math.clamp(tonumber(decoded.DifficultyLevel) or 2, 1, 7)
     AutoTeleConfig.BoothNumber = math.clamp(math.floor(tonumber(decoded.BoothNumber) or 1), 1, 4)
@@ -5510,7 +5513,7 @@ do
         }, obbyTab)
         addCorner(obbyPanel, 11)
         addStroke(obbyPanel, Color3.fromRGB(57, 78, 110), 1)
-        makeLabel(obbyPanel, "CLASSIC AUTO TELE", UDim2.new(0, 14, 0, 12),
+        makeLabel(obbyPanel, "CLASSIC / ELF AUTO TELE", UDim2.new(0, 14, 0, 12),
             UDim2.new(1, -28, 0, 22), { Font = Enum.Font.GothamBold, TextSize = 12, Color = C.ACCENT })
         makeLabel(obbyPanel, "Choose a map, API difficulty and one of the four saved booth positions.",
             UDim2.new(0, 14, 0, 38), UDim2.new(1, -28, 0, 26),
@@ -5521,6 +5524,7 @@ do
             "Fantasy Frontier", "Aqua Ambush",
         }
         local selectedMapName = AutoTeleConfig.SelectedMap or "Volcanic Vengeance"
+        local selectedModeName = AutoTeleConfig.SelectedMode or "Elf Mode"
         local selectedDifficultyId = AutoTeleConfig.DifficultyId or "dif_normal"
         local selectedBoothNumber = math.clamp(tonumber(AutoTeleConfig.BoothNumber) or 1, 1, 4)
         local difficultyOptions = {
@@ -5540,12 +5544,41 @@ do
         makeLabel(obbyPanel, "MAP", UDim2.new(0, 14, 0, 72), UDim2.new(0, 70, 0, 18),
             { TextSize = 9, Color = C.DIM })
         local mapDropdownButton = makeButton(obbyPanel, selectedMapName .. "   ▼",
-            UDim2.new(0, 14, 0, 92), UDim2.new(1, -112, 0, 30),
+            UDim2.new(0, 14, 0, 92), UDim2.new(1, -330, 0, 30),
             { Background = C.BUTTON, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left })
         mapDropdownButton.TextXAlignment = Enum.TextXAlignment.Left
         newInstance("UIPadding", { PaddingLeft = UDim.new(0, 8) }, mapDropdownButton)
         local mapRefreshButton = makeButton(obbyPanel, "↻",
-            UDim2.new(1, -88, 0, 92), UDim2.new(0, 32, 0, 30), { Background = C.BUTTON, TextSize = 15 })
+            UDim2.new(1, -290, 0, 92), UDim2.new(0, 32, 0, 30), { Background = C.BUTTON, TextSize = 15 })
+        makeLabel(obbyPanel, "GAME MODE", UDim2.new(1, -220, 0, 72),
+            UDim2.new(0, 206, 0, 18), { TextSize = 9, Color = C.DIM })
+        local modeDropdownButton = makeButton(obbyPanel, selectedModeName .. "   ▼",
+            UDim2.new(1, -220, 0, 92), UDim2.new(0, 206, 0, 30),
+            { Background = C.BUTTON, TextSize = 9 })
+        local saveAutoTeleSelection
+        local modeOptionsList = newInstance("ScrollingFrame", {
+            Position = UDim2.new(1, -220, 0, 124), Size = UDim2.new(0, 206, 0, 62),
+            BackgroundColor3 = C.INPUT, BorderSizePixel = 0, Visible = false,
+            ScrollBarThickness = 3, ScrollBarImageColor3 = C.ACCENT,
+            CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+            Active = true, ScrollingEnabled = true, ZIndex = 42,
+        }, obbyPanel)
+        addCorner(modeOptionsList, 6)
+        newInstance("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }, modeOptionsList)
+        newInstance("UIPadding", { PaddingTop = UDim.new(0, 3), PaddingLeft = UDim.new(0, 3), PaddingRight = UDim.new(0, 3) }, modeOptionsList)
+        for index, modeName in ipairs({ "Classic", "Elf Mode" }) do
+            local option = makeButton(modeOptionsList, modeName,
+                UDim2.new(), UDim2.new(1, -2, 0, 26), { Background = C.PANEL, TextSize = 9, ZIndex = 43 })
+            option.LayoutOrder = index
+            option.Activated:Connect(function()
+                selectedModeName = modeName
+                modeDropdownButton.Text = modeName .. "   ▼"
+                modeOptionsList.Visible = false
+                AutoTeleConfig.SelectedMode = selectedModeName
+                saveAutoTeleSelection()
+                setStatus("Da chon game mode: " .. modeName, C.GREEN)
+            end)
+        end
         local mapOptionsList = newInstance("ScrollingFrame", {
             Position = UDim2.new(0, 14, 0, 124), Size = UDim2.new(1, -28, 0, 110),
             BackgroundColor3 = C.INPUT, BorderSizePixel = 0, Visible = false,
@@ -5556,8 +5589,9 @@ do
         addCorner(mapOptionsList, 6)
         newInstance("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }, mapOptionsList)
         newInstance("UIPadding", { PaddingTop = UDim.new(0, 3), PaddingLeft = UDim.new(0, 3), PaddingRight = UDim.new(0, 3) }, mapOptionsList)
-        local function saveAutoTeleSelection()
+        saveAutoTeleSelection = function()
             AutoTeleConfig.SelectedMap = selectedMapName
+            AutoTeleConfig.SelectedMode = selectedModeName
             AutoTeleConfig.DifficultyId = selectedDifficultyId
             AutoTeleConfig.BoothNumber = selectedBoothNumber
             for _, item in ipairs(difficultyOptions) do
@@ -5619,8 +5653,13 @@ do
         end
         refreshMapOptions()
         mapDropdownButton.Activated:Connect(function()
+            modeOptionsList.Visible = false
             mapOptionsList.Visible = not mapOptionsList.Visible
             if mapOptionsList.Visible then refreshMapOptions() end
+        end)
+        modeDropdownButton.Activated:Connect(function()
+            mapOptionsList.Visible = false
+            modeOptionsList.Visible = not modeOptionsList.Visible
         end)
         mapRefreshButton.Activated:Connect(function()
             refreshMapOptions()
@@ -11832,7 +11871,8 @@ end
 local function findVisibleButtonByText(targetText, contains)
     local wanted = string.lower(trim(targetText))
     for _, object in ipairs(PlayerGui:GetDescendants()) do
-        if object:IsA("GuiButton") and isVisibleGui(object) then
+        local belongsToOurGui = object:FindFirstAncestor("ChenFuWei") ~= nil
+        if not belongsToOurGui and object:IsA("GuiButton") and isVisibleGui(object) then
             local actual = string.lower(getVisibleButtonText(object))
             local matches = contains and actual:find(wanted, 1, true) ~= nil or actual == wanted
             if matches then return object end
@@ -11883,6 +11923,13 @@ local function isInsideClassicBooth()
     return hasLeaveLobby or hasMaxPlayers or hasMapPicker
 end
 
+local function isAtSavedBoothPosition(index)
+    local target = getBoothCFrame(index)
+    local root = getHRP()
+    if not target or not root then return false end
+    return (root.Position - target.Position).Magnitude <= 2.25
+end
+
 local function readVisibleRoomCapacity()
     for _, object in ipairs(PlayerGui:GetDescendants()) do
         if (object:IsA("TextLabel") or object:IsA("TextButton")) and isVisibleGui(object) then
@@ -11923,48 +11970,103 @@ local function walkToBoothCFrame(targetCFrame, shouldContinue)
     if not humanoid or not root or humanoid.Health <= 0 then
         return false, "Nhan vat chua san sang."
     end
+    if typeof(targetCFrame) ~= "CFrame" then
+        return false, "Toa do buong da luu khong hop le."
+    end
+
     if movementOverrideEvent then pcall(function() movementOverrideEvent:Fire(true) end) end
 
+    -- Temporary 10x walk speed only while travelling to the saved booth.
+    -- Restore the exact previous value on every exit path.
+    local originalWalkSpeed = tonumber(humanoid.WalkSpeed) or CONFIG.BASE_WALK_SPEED
+    local boostedWalkSpeed = CONFIG.BASE_WALK_SPEED * 10
+    local speedChanged = pcall(function() humanoid.WalkSpeed = boostedWalkSpeed end)
     local reached = false
-    local path
-    local pathOK = pcall(function()
-        path = PathfindingService:CreatePath({ AgentRadius = 2, AgentHeight = 5, AgentCanJump = true })
-        path:ComputeAsync(root.Position, targetCFrame.Position)
-    end)
-    if pathOK and path and path.Status == Enum.PathStatus.Success then
-        local waypoints = path:GetWaypoints()
-        for index = 2, #waypoints do
-            if not shouldContinue() then break end
-            local waypoint = waypoints[index]
-            humanoid:MoveTo(waypoint.Position)
-            if waypoint.Action == Enum.PathWaypointAction.Jump then humanoid.Jump = true end
-            local startAt = os.clock()
-            local arrived = false
-            local connection = humanoid.MoveToFinished:Connect(function(success) arrived = success end)
-            while shouldContinue() and os.clock() - startAt < 3.5 do
-                if (root.Position - waypoint.Position).Magnitude <= 4 then arrived = true end
-                if arrived then break end
-                task.wait(0.05)
-            end
-            pcall(function() connection:Disconnect() end)
-            if not arrived then break end
-        end
-        reached = (root.Position - targetCFrame.Position).Magnitude <= 8
-    end
-    if not reached and shouldContinue() then
-        humanoid:MoveTo(targetCFrame.Position)
-        local startAt = os.clock()
-        while shouldContinue() and os.clock() - startAt < 8 do
-            if (root.Position - targetCFrame.Position).Magnitude <= 7 then
-                reached = true
-                break
-            end
-            task.wait(0.1)
-        end
+    local targetPosition = targetCFrame.Position
+    local ARRIVAL_RADIUS = 2.25
+
+    local function isAtTarget()
+        local currentRoot = getHRP()
+        return currentRoot ~= nil and (currentRoot.Position - targetPosition).Magnitude <= ARRIVAL_RADIUS
     end
 
+    local function moveToPoint(position, timeout, jump)
+        if not shouldContinue() then return false end
+        local currentHumanoid = getHumanoid()
+        local currentRoot = getHRP()
+        if not currentHumanoid or not currentRoot or currentHumanoid.Health <= 0 then return false end
+        currentHumanoid:MoveTo(position)
+        if jump then currentHumanoid.Jump = true end
+        local arrived = false
+        local connection = currentHumanoid.MoveToFinished:Connect(function(success)
+            if success then arrived = true end
+        end)
+        local startedAt = os.clock()
+        while shouldContinue() and os.clock() - startedAt < timeout do
+            currentRoot = getHRP()
+            if currentRoot and (currentRoot.Position - position).Magnitude <= ARRIVAL_RADIUS then
+                arrived = true
+            end
+            if arrived then break end
+            task.wait(0.04)
+        end
+        pcall(function() connection:Disconnect() end)
+        return arrived and shouldContinue()
+    end
+
+    local path
+    local pathOK = pcall(function()
+        path = PathfindingService:CreatePath({
+            AgentRadius = 2,
+            AgentHeight = 5,
+            AgentCanJump = true,
+            WaypointSpacing = 6,
+        })
+        path:ComputeAsync(root.Position, targetPosition)
+    end)
+
+    if pathOK and path and path.Status == Enum.PathStatus.Success then
+        local waypoints = path:GetWaypoints()
+        local pathCompleted = true
+        for index = 2, #waypoints do
+            if not shouldContinue() then pathCompleted = false break end
+            local waypoint = waypoints[index]
+            local currentRoot = getHRP()
+            if not currentRoot then pathCompleted = false break end
+            local distance = (currentRoot.Position - waypoint.Position).Magnitude
+            local timeout = math.clamp(distance / CONFIG.BASE_WALK_SPEED * 1.5 + 2, 3, 8)
+            if not moveToPoint(waypoint.Position, timeout, waypoint.Action == Enum.PathWaypointAction.Jump) then
+                pathCompleted = false
+                break
+            end
+        end
+        if pathCompleted and isAtTarget() then reached = true end
+    end
+
+    -- Direct MoveTo fallback if pathfinding failed or its final waypoint was not exact.
+    if not reached and shouldContinue() then
+        local currentRoot = getHRP()
+        local distance = currentRoot and (currentRoot.Position - targetPosition).Magnitude or 0
+        local timeout = math.clamp(distance / CONFIG.BASE_WALK_SPEED * 1.5 + 2, 3, 30)
+        moveToPoint(targetPosition, timeout, false)
+        reached = isAtTarget()
+    end
+
+    local finalHumanoid = getHumanoid()
+    if finalHumanoid then
+        pcall(function()
+            local finalRoot = getHRP()
+            if finalRoot then finalHumanoid:MoveTo(finalRoot.Position) end
+        end)
+    end
+    if speedChanged and humanoid and humanoid.Parent then
+        pcall(function() humanoid.WalkSpeed = originalWalkSpeed end)
+    end
     if movementOverrideEvent then pcall(function() movementOverrideEvent:Fire(false) end) end
-    return reached, reached and "Da den gan vi tri buong." or "Chua toi duoc vi tri buong; se thu lai."
+
+    return reached,
+        reached and "Da dung trong vung vi tri buong da luu (sai so toi da 2.25 studs)."
+        or "Chua dung dung vi tri buong da luu; se tinh lai duong va thu lai."
 end
 
 function AutoTeleController:_setStatus(message, ok)
@@ -11975,33 +12077,69 @@ end
 function AutoTeleController:_selectMapAndDifficulty(gtd)
     local mapName = trim(AutoTeleConfig.SelectedMap)
     local difficultyId = trim(AutoTeleConfig.DifficultyId)
+    local modeName = trim(AutoTeleConfig.SelectedMode or "Elf Mode")
     if mapName == "" or difficultyId == "" then
         return false, "Chua chon Map hoac Difficulty trong tab OBBY."
     end
+    if modeName ~= "Classic" and modeName ~= "Elf Mode" then
+        return false, "Game Mode khong hop le; hay chon Classic hoac Elf Mode."
+    end
+
+    local modeButton = findVisibleButtonByText(modeName, true)
+    if modeButton then
+        local modeOK, modeError = pcall(function() modeButton:Activate() end)
+        if not modeOK then
+            return false, "Khong chon duoc game mode " .. modeName .. ": " .. tostring(modeError)
+        end
+        task.wait(0.25)
+    elseif isMapPickerVisible() then
+        return false, "Bang chon map dang mo nhung chua tim thay nut mode '" .. modeName .. "'. Dang cho UI tai xong."
+    end
 
     local mapButton = findVisibleButtonByText(mapName, false)
+    if not mapButton then
+        local wanted = string.lower(trim(mapName))
+        for _, object in ipairs(PlayerGui:GetDescendants()) do
+            if not object:FindFirstAncestor("ChenFuWei")
+                and (object:IsA("TextLabel") or object:IsA("TextButton"))
+                and isVisibleGui(object)
+                and string.lower(trim(object.Text or "")) == wanted then
+                local node = object
+                for _ = 1, 6 do
+                    if not node or node == PlayerGui then break end
+                    if node:IsA("GuiButton") and isVisibleGui(node) then
+                        mapButton = node
+                        break
+                    end
+                    node = node.Parent
+                end
+                if mapButton then break end
+            end
+        end
+    end
+
     local mapId = mapButton and extractMapIdFromGuiObject(mapButton) or nil
     local selected = false
-
-    -- Prefer the GTD API when the live map card exposes a real map_ ID.
     if mapId and type(gtd.SelectMap) == "function" then
         local ok, response = pcall(gtd.SelectMap, mapId, difficultyId)
         if ok and response ~= false then
             selected = true
-            self:_setStatus("API da chon " .. mapName .. " / " .. difficultyId .. ".", true)
+            self:_setStatus("Da chon " .. modeName .. " / " .. mapName .. " / " .. difficultyId .. " bang GTD API.", true)
         else
             self:_setStatus("GTD.SelectMap that bai: " .. tostring(response), false)
         end
     end
 
-    -- UI fallback: use the visible map card itself; never invent a map ID.
     if not selected and mapButton then
         local ok, err = pcall(function() mapButton:Activate() end)
         if ok then
             selected = true
             task.wait(0.35)
             if type(gtd.SelectDifficulty) == "function" then
-                pcall(gtd.SelectDifficulty, difficultyId)
+                local diffOK, diffResult = pcall(gtd.SelectDifficulty, difficultyId)
+                if not diffOK then
+                    self:_setStatus("Map da bam, nhung API Difficulty loi: " .. tostring(diffResult), false)
+                end
             end
         else
             return false, "Khong bam duoc map card: " .. tostring(err)
@@ -12009,10 +12147,9 @@ function AutoTeleController:_selectMapAndDifficulty(gtd)
     end
 
     if not selected then
-        return false, "Khong tim thay map card hien thi ten '" .. mapName .. "'. Hay mo bang Pick Map va kiem tra ten map."
+        return false, "Khong tim thay map card hien thi ten '" .. mapName .. "'. Hay mo bang Pick Map va bam Refresh Map."
     end
 
-    -- Some builds require a separate Start Game confirmation after choosing a map.
     task.wait(0.45)
     local startButton = findVisibleButtonByText("start game", true)
     if startButton then
@@ -12020,10 +12157,10 @@ function AutoTeleController:_selectMapAndDifficulty(gtd)
         if not startOK then return false, "Khong bam duoc Start Game: " .. tostring(startError) end
     end
 
-    -- Keep the existing PlaceDifficultyVote watcher aligned with this tab's API choice.
     local level = math.clamp(tonumber(AutoTeleConfig.DifficultyLevel) or 2, 1, 7)
     if api and api.setMainDifficultyLevel then api.setMainDifficultyLevel(level) end
-    self:_setStatus("Da gui lua chon map/difficulty; dang doi game xac nhan va vao tran.", true)
+    self:_setStatus("Da gui lua chon " .. modeName .. " / " .. mapName .. " / "
+        .. difficultyId .. "; dang doi game xac nhan.", true)
     return true
 end
 
@@ -12068,8 +12205,9 @@ function AutoTeleController:_run(token)
         if shouldCheckLobby and MatchLifecycleController then
             lobbyEvidence = MatchLifecycleController:HasLobbyEvidence(gtd)
         end
+        local atSavedBooth = isAtSavedBoothPosition(AutoTeleConfig.BoothNumber)
         local insideBooth = (lifecycleState == "LOBBY" or lobbyEvidence)
-            and isInsideClassicBooth() or false
+            and (isInsideClassicBooth() or atSavedBooth) or false
 
         if lifecycleState == "IN_MATCH" then
             mapSubmitted = false
@@ -12090,10 +12228,10 @@ function AutoTeleController:_run(token)
             end
             if insideBooth then
                 local observedCapacity = readVisibleRoomCapacity()
-                if not observedCapacity then
-                    self:_setStatus("Da thay giao dien buong, nhung chua doc duoc suc chua. Dang doi xac nhan.", nil)
+                if not observedCapacity and not atSavedBooth then
+                    self:_setStatus("Da thay giao dien buong, nhung chua dung vi tri buong da luu va chua doc duoc suc chua.", nil)
                     mapSubmitted = false
-                elseif observedCapacity ~= AutoTeleConfig.BoothNumber then
+                elseif observedCapacity and observedCapacity ~= AutoTeleConfig.BoothNumber then
                     self:_setStatus(string.format("Giao dien bao %d nguoi, can %d nguoi. Chua chon map.",
                         observedCapacity, AutoTeleConfig.BoothNumber), false)
                     mapSubmitted = false
@@ -12106,7 +12244,7 @@ function AutoTeleController:_run(token)
                 local boothCFrame = getBoothCFrame(AutoTeleConfig.BoothNumber)
                 if not boothCFrame then
                     self:_setStatus("Chua luu vi tri buong " .. tostring(AutoTeleConfig.BoothNumber) .. " trong Setting.", false)
-                elseif os.clock() - lastMoveAt >= 5 then
+                elseif os.clock() - lastMoveAt >= 1 then
                     lastMoveAt = os.clock()
                     self:_setStatus("Dang di den vi tri buong Classic " .. tostring(AutoTeleConfig.BoothNumber) .. " nguoi...", nil)
                     local reached, message = walkToBoothCFrame(boothCFrame, function()
